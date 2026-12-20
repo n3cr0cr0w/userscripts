@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Streaming Skips
 // @namespace    https://github.com/N3Cr0Cr0W/userscripts
-// @version      0.26.12.19.1
+// @version      0.26.12.19.2
 // @description  Skips intros, recaps, credits, next episode prompts, and common ads across major streaming sites.
 // @author       N3Cr0Cr0W
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/Streaming.Skips.user.js
@@ -44,6 +44,7 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 	'use strict';
 	const host=globalThis.location.hostname.toLowerCase();
 	let clickedElements=new WeakMap();
+	const playbackSessions=new WeakMap();
 	const clickCooldownMs=10_000;
 	let lastUrl=globalThis.location.href;
 	let lastAmazonAdTime=0;
@@ -197,12 +198,25 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		const rect=element.getBoundingClientRect();
 		return rect.width>0&&rect.height>0;
 	}
+	function skipAction(element,label){
+		// Shared buttons can change purpose without being replaced. Ignore countdowns.
+		for(const value of [element.getAttribute('data-uia'),element.getAttribute('aria-label'),element.getAttribute('title'),element.textContent,label]){
+			const action=normalizeText(value).match(/\b(intro|recap|preplay|preview|credits|next|outro|ad)\b/);
+			if(action)return action[0];
+		}
+		return 'skip';
+	}
 	function clickOnce(element,label,clickHandler=null){
 		if(!element||!isVisible(element))return false;
 		const now=Date.now();
-		const lastClickedAt=clickedElements.get(element)||0;
-		if(now-lastClickedAt<clickCooldownMs)return false;
-		clickedElements.set(element,now);
+		const last=clickedElements.get(element);
+		const video=getVideo();
+		const src=video?.currentSrc||video?.src;
+		if(video&&!playbackSessions.has(video))playbackSessions.set(video,{});
+		const session=playbackSessions.get(video);
+		const action=skipAction(element,label);
+		if(last&&last.action===action&&last.session===session&&last.src===src&&now-last.time<clickCooldownMs)return false;
+		clickedElements.set(element,{time:now,action,session,src});
 		try{
 			if(typeof clickHandler==='function')clickHandler(element);
 			else element.click();
@@ -451,6 +465,10 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		globalThis.addEventListener('popstate',()=>onUrlMaybeChanged('popstate'));
 		globalThis.addEventListener('hashchange',()=>onUrlMaybeChanged('hashchange'));
 	}
+	// A player can reload the same video element and URL for another episode.
+	document.addEventListener('loadedmetadata',event=>{
+		if(event.target.nodeName==='VIDEO')playbackSessions.set(event.target,{});
+	},true);
 	const observer=new MutationObserver(()=>runHandlers());
 	if(document.documentElement)observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true});
 	installUrlWatchers();
