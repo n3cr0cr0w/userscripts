@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name		 Video Speed Controls
 // @namespace	 https://github.com/N3Cr0Cr0W/userscripts
-// @version		 0.26.12.19.1
+// @version		 0.26.12.19.3
 // @description  Playback speed and seek controls based on github.com/igrigorik/videospeed
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/AllVideo.user.js
 // @updateURL    https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/AllVideo.user.js
@@ -12,13 +12,16 @@
 // @grant		 GM_setValue
 // @grant		 GM_getValue
 // @grant		 GM_registerMenuCommand
+// @grant		 GM_addValueChangeListener
 
 // @run-at		document-idle
 // ==/UserScript==
 
 (function(){
 	function readSetting(key,fallback){
-		let value=GM_getValue(key,fallback);
+		return decodeSetting(GM_getValue(key,fallback),fallback);
+	}
+	function decodeSetting(value,fallback){
 		// Older versions stored arrays and objects as JSON strings.
 		if(typeof value==="string"){
 			try{
@@ -32,14 +35,11 @@
 		}
 		return value;
 	}
-	let documentAndShadowRootObserverOptions={attributeFilter:["aria-hidden","data-focus-method"],childList:true,subtree:true};
-	let regStrip=/^[\r\t\f\v ]+|[\r\t\f\v ]+$/gm;
-	let regEndsWithFlags=/\/(?!.*(.).*\1)[gimsuy]*$/;
 	// Round to 2 decimals so float drift (e.g. 1.2000000000000002) never reaches storage
 	function roundSpeed(speed){
 		return Math.round(Number(speed)*100)/100;
 	}
-	let tc={
+	const tc={
 		settings:{
 			lastSpeed:roundSpeed(GM_getValue('lastSpeed',1.0))||1.0,// default 1x
 			enabled:GM_getValue('enabled',true),// default enabled
@@ -47,18 +47,18 @@
 			rememberSpeed:GM_getValue("rememberSpeed",true),
 			forceLastSavedSpeed:GM_getValue("forceLastSavedSpeed",true),
 			audioBoolean:GM_getValue('audioBoolean',false),// default: false
-			startHidden:GM_getValue("startHidden",true),
+			startHidden:GM_getValue("startHidden",false),
 			controllerOpacity:GM_getValue('controllerOpacity',0.3),// default: 0.3
 			keyBindings:readSetting("keyBindings",[]),
 			blacklist:`www.instagram.com\ntwitter.com\nvine.co\nimgur.com\nteams.microsoft.com`,
 			defaultLogLevel:GM_getValue('defaultLogLevel',5),
-			logLevel:GM_getValue("logLevel",5)
+			logLevel:GM_getValue("logLevel",3)
 		},
 		// Holds a reference to all of the AUDIO/VIDEO DOM elements we've attached to
 		mediaElements:[]
 	};
 	function log(message,level){
-		let verbosity=tc.settings.logLevel;
+		const verbosity=tc.settings.logLevel;
 		if(typeof level==="undefined"){
 			level=tc.settings.defaultLogLevel;
 		}
@@ -99,6 +99,21 @@
 		GM_setValue("keyBindings",tc.settings.keyBindings);
 	}
 	const fastBinding=tc.settings.keyBindings.find(item=>item.action==="fast");
+	if(typeof GM_addValueChangeListener==="function"){
+		GM_addValueChangeListener("startHidden",(_key,_old,hidden,remote)=>{
+			if(remote){
+				setControllerVisibility(hidden===true);
+			}
+		});
+		GM_addValueChangeListener("keyBindings",(_key,_old,value,remote)=>{
+			if(remote&&fastBinding){
+				const speed=decodeSetting(value,[]).find(item=>item?.action==="fast")?.value;
+				if(speed>=0.07&&speed<=16){
+					fastBinding.value=roundSpeed(speed);
+				}
+			}
+		});
+	}
 	if(fastBinding&&!inIframe()){
 		GM_registerMenuCommand("Set fast playback speed…",()=>{
 			const input=window.prompt("Fast playback speed (0.07–16×, default 1.8)",fastBinding.value);
@@ -114,7 +129,13 @@
 			GM_setValue("keyBindings",tc.settings.keyBindings);
 		});
 	}
-	initializeWhenReady(document);
+	if(tc.settings.enabled&&!isBlacklisted()){
+		if(document.readyState==="loading"){
+			document.addEventListener("DOMContentLoaded",initializeNow,{once:true});
+		}else{
+			initializeNow();
+		}
+	}
 	function getKeyBindings(action,what="value"){
 		try{
 			return tc.settings.keyBindings.find((item)=>item.action===action)[what];
@@ -124,17 +145,6 @@
 	}
 
 	function defineVideoController(){
-		// Data structures
-		// ---------------
-		// videoController (JS object) instances:
-		//   video = AUDIO/VIDEO DOM element
-		//   parent = A/V DOM element's parentElement OR
-		//            (A/V elements discovered from the Mutation Observer)
-		//            A/V element's parentNode OR the node whose children changed.
-		//   div = Controller's DOM element (which happens to be a DIV)
-		//   speedIndicator = DOM element in the Controller of the speed indicator
-		// added to AUDIO / VIDEO DOM elements
-		//    vsc = reference to the videoController
 		tc.videoController=function(target,parent){
 			if(target.vsc){
 				return target.vsc;
@@ -190,7 +200,7 @@
 			this.video.removeEventListener("loadedmetadata",this.updateSource);
 			this.video.removeEventListener("emptied",this.updateSource);
 			delete this.video.vsc;
-			let idx=tc.mediaElements.indexOf(this.video);
+			const idx=tc.mediaElements.indexOf(this.video);
 			if(idx!==-1){
 				tc.mediaElements.splice(idx,1);
 			}
@@ -207,7 +217,7 @@
 			const top=Math.max(rect.top-(offsetRect?.top||0),0)+"px";
 			const left=Math.max(rect.left-(offsetRect?.left||0),0)+"px";
 			log("Speed variable set to: "+speed,5);
-			var wrapper=document.createElement("div");
+			const wrapper=document.createElement("div");
 			wrapper.classList.add("vsc-controller");
 			wrapper.style.height='unset';
 			wrapper.style.width='unset';
@@ -217,7 +227,7 @@
 			if(tc.settings.startHidden){
 				wrapper.classList.add("vsc-hidden");
 			}
-			var shadow=wrapper.attachShadow({mode:"open"});
+			const shadow=wrapper.attachShadow({mode:"open"});
 			const style=document.createElement("style");
 			style.textContent=`
 :host(.vsc-hidden),:host(.vsc-nosource){
@@ -355,14 +365,18 @@ button.hideButton {
 				.querySelector("#controller")
 				.addEventListener("mousedown",(e)=>e.stopPropagation(),false);
 			this.speedIndicator=shadow.querySelector("span");
-			var fragment=document.createDocumentFragment();
+			const fragment=document.createDocumentFragment();
 			fragment.appendChild(wrapper);
 			switch(true){
 				case location.hostname==="www.amazon.com"&&!this.video.classList.contains("vjs-tech"):
 				case location.hostname==="www.reddit.com":
 				case /hbogo\./.test(location.hostname):
 					// insert before parent to bypass overlay
-					this.parent.parentElement.insertBefore(fragment,this.parent);
+					if(this.parent.parentElement){
+						this.parent.before(fragment);
+					}else{
+						this.parent.prepend(fragment);
+					}
 					break;
 				case location.hostname==="www.facebook.com":
 					let container=this.parent;
@@ -373,79 +387,26 @@ button.hideButton {
 					break;
 				case location.hostname==="tv.apple.com":
 					// insert before parent to bypass overlay
-					this.parent.parentNode.insertBefore(fragment,this.parent.parentNode.firstChild);
+					(this.parent.parentNode||this.parent).prepend(fragment);
 					break;
 				default:
-					// Note: when triggered via a MutationRecord, it's possible that the
-					// target is not the immediate parent. This appends the controller as
-					// the first element of the target, which may not be the parent.
-					this.parent.insertBefore(fragment,this.parent.firstChild);
+					this.parent.prepend(fragment);
 			}
 			return wrapper;
 		};
 	}
-	function escapeStringRegExp(str){
-		let matchOperatorsRe=/[|\\{}()[\]^$+*?.]/g;
-		return str.replace(matchOperatorsRe,"\\$&");
-	}
 	function isBlacklisted(){
-		let blacklisted=false;
-		tc.settings.blacklist.split("\n").forEach((match)=>{
-			match=match.replace(regStrip,"");
-			if(match.length===0){
-				return;
-			}
-			var regex;
-			if(match.startsWith("/")){
-				try{
-					var parts=match.split("/");
-					var flags;
-					if(regEndsWithFlags.test(match)){
-						flags=parts.pop();
-						regex=parts.slice(1).join("/");
-					}else{
-						flags="";
-						regex=match;
-					}
-					var regexp=new RegExp(regex,flags);
-				}catch{
-					return;
-				}
-			}else{
-				regexp=new RegExp(escapeStringRegExp(match));
-			}
-			if(regexp.test(location.href)){
-				blacklisted=true;
-				return;
-			}
-		});
-		return blacklisted;
+		return tc.settings.blacklist.split("\n").some(host=>location.href.includes(host));
 	}
-	function setupListener(){
-		window.addEventListener("wheel",(event)=>{
-			if(event.ctrlKey||event.metaKey||event.shiftKey===event.altKey||!event.deltaY||!tc.mediaElements.some(v=>v.isConnected&&!v.srcObject&&v.currentSrc)){
-				return;
-			}
-			event.preventDefault();
-			if(event.shiftKey){
-				runAction(event.deltaY>0?"rewind":"advance",1);
-			}else{
-				runAction(event.deltaY>0?"slower":"faster",0.1);
-			}
-		},{passive:false});
-	}
-	function initializeWhenReady(document){
-		log("Begin initializeWhenReady",5);
-		if(isBlacklisted()){
+	function handleWheel(event){
+		if(event.ctrlKey||event.metaKey||event.shiftKey===event.altKey||!event.deltaY||!tc.mediaElements.some(v=>v.isConnected&&!v.srcObject&&v.currentSrc)){
 			return;
 		}
-		if(!document){
-			return;
-		}
-		if(document.readyState==="loading"){
-			document.addEventListener("DOMContentLoaded",()=>initializeNow(document),{once:true});
+		event.preventDefault();
+		if(event.shiftKey){
+			runAction(event.deltaY>0?"rewind":"advance",1);
 		}else{
-			initializeNow(document);
+			runAction(event.deltaY>0?"slower":"faster",0.1);
 		}
 	}
 	function inIframe(){
@@ -455,179 +416,129 @@ button.hideButton {
 			return true;
 		}
 	}
-	function getShadow(parent){
-		let result=[];
-		function getChild(parent){
-			if(parent.firstElementChild){
-				var child=parent.firstElementChild;
-				do{
-					result.push(child);
-					getChild(child);
-					if(child.shadowRoot){
-						result.push(getShadow(child.shadowRoot));
-					}
-					child=child.nextElementSibling;
-				}while(child);
-			}
+	function handleKeydown(event){
+		if(!tc.mediaElements.length||event.isComposing||event.altKey||event.ctrlKey||event.metaKey||event.getModifierState?.("Fn")){
+			return;
 		}
-		getChild(parent);
-		return result.flat(Number.POSITIVE_INFINITY);
-	}
-	// Garbage collection to remove controllers from detached video elements
-	// This fixes memory leaks on SPA sites like Netflix where video elements might be replaced without page reload
-	function runGarbageCollection(){
-		// iterate backwards to safely remove items from the array while iterating
-		for(let i=tc.mediaElements.length-1;i>=0;i--){
-			let video=tc.mediaElements[i];
-			// if the video is no longer in the DOM, remove the controller
-			if(!video.isConnected){
-				log("Garbage Collector found detached video element, removing",5);
-				if(video.vsc){
-					video.vsc.remove();
-				}else{
-					// Should have been removed by .remove(), but just in case
-					tc.mediaElements.splice(i,1);
-				}
+		if(event.composedPath().some(node=>node.isContentEditable||["INPUT","TEXTAREA","SELECT"].includes(node.nodeName)||node.getAttribute?.("role")==="textbox")){
+			return;
+		}
+		// Keep numeric GM bindings usable, including older custom shortcuts.
+		const code=event.code||"";
+		const key=/^[a-z0-9]$/i.test(event.key)?event.key.toUpperCase().charCodeAt(0):event.keyCode;
+		const item=tc.settings.keyBindings.find(binding=>binding.key===key||binding.key===code);
+		if(item){
+			runAction(item.action,item.value);
+			if(item.force===true||item.force==="true"){
+				event.preventDefault();
+				event.stopPropagation();
 			}
 		}
 	}
-	function initializeNow(document){
-		log("Begin initializeNow",5);
-
-		if(!tc.settings.enabled){
-			return;
-		}
-		// enforce init-once due to redundant callers
-		if(!document.body||document.body.classList.contains("vsc-initialized")){
-			return;
-		}
-		setupListener();
-		tc.garbagecollectionInterval=setInterval(runGarbageCollection,2500);
-		document.body.classList.add("vsc-initialized");
-		log("initializeNow: vsc-initialized added to document body",5);
-		if(document===window.document){
-			defineVideoController();
-		}
-		var docs=Array(document);
-		try{
-			if(inIframe()){
-				docs.push(window.top.document);
-			}
-		}catch{
-			void 0;
-		}
-		docs.forEach(function(doc){
-			doc.addEventListener("keydown",function(event){
-				var keyCode=event.keyCode;
-				log("Processing keydown event: "+keyCode,6);
-				// Ignore if following modifier is active.
-				if(!event.getModifierState||event.getModifierState("Alt")||event.getModifierState("Control")||event.getModifierState("Fn")||event.getModifierState("Meta")||event.getModifierState("Hyper")||event.getModifierState("OS")){
-					log("Keydown event ignored due to active modifier: "+keyCode,5);
-					return;
-				}
-				// Ignore keydown event if typing in an input box
-				if(event.isComposing||event.composedPath().some(node=>node.isContentEditable||["INPUT","TEXTAREA","SELECT"].includes(node.nodeName)||node.getAttribute?.("role")==="textbox")){
-					return false;
-				}
-				// Ignore keydown event if typing in a page without vsc
-				if(!tc.mediaElements.length){
-					return false;
-				}
-				var item=tc.settings.keyBindings.find((item)=>item.key===keyCode);
-				if(item){
-					runAction(item.action,item.value);
-					if(item.force==="true"){
-						// disable websites key bindings
-						event.preventDefault();
-						event.stopPropagation();
-					}
-				}
-				return false;
-			},true);
-		});
-		function checkForVideoAndShadowRoot(node,parent,added){
-			// Only proceed with supposed removal if node is missing from DOM
-			if(added!==node.isConnected){
+	function initializeNow(){
+		defineVideoController();
+		const observers=new Map();
+		const options={childList:true,subtree:true,attributeFilter:["aria-hidden","data-focus-method"]};
+		function attach(media){
+			if(!media.isConnected||media.ownerDocument!==document||media.srcObject||media.vsc){
 				return;
 			}
-			if(node.nodeName==="VIDEO"||(node.nodeName==="AUDIO"&&tc.settings.audioBoolean)){
-				if(added&&!node.srcObject){
-					node.vsc=new tc.videoController(node,parent);
-				}else{
-					if(node.vsc){
-						node.vsc.remove();
-					}
+			if(media.nodeName==="VIDEO"||(tc.settings.audioBoolean&&media.nodeName==="AUDIO")){
+				media.vsc=new tc.videoController(media,media.parentNode);
+			}
+		}
+		function onMetadata(event){
+			attach(event.target);
+		}
+		function observe(root){
+			if(observers.has(root)){
+				return;
+			}
+			const observer=new MutationObserver(onMutations);
+			observers.set(root,observer);
+			observer.observe(root,options);
+			root.addEventListener("loadedmetadata",onMetadata,true);
+		}
+		function scan(node){
+			if(!node.isConnected||node.classList?.contains("vsc-controller")){
+				return;
+			}
+			attach(node);
+			if(node.shadowRoot){
+				observe(node.shadowRoot);
+				scan(node.shadowRoot);
+			}
+			for(let child=node.firstElementChild;child;child=child.nextElementSibling){
+				scan(child);
+			}
+		}
+		function cleanup(){
+			for(const [root,observer] of observers){
+				if(root!==document&&(!root.host.isConnected||root.host.ownerDocument!==document)){
+					observer.disconnect();
+					root.removeEventListener("loadedmetadata",onMetadata,true);
+					observers.delete(root);
 				}
-			}else{
-				var children=[];
-				if(node.shadowRoot){
-					if(added){
-						documentAndShadowRootObserver.observe(node.shadowRoot,documentAndShadowRootObserverOptions);
-					}
-					children=Array.from(node.shadowRoot.children);
-				}
-				if(node.children){
-					children=[...children,...node.children];
-				}
-				for(const child of children){
-					checkForVideoAndShadowRoot(child,child.parentNode||parent,added);
+			}
+			for(const media of [...tc.mediaElements]){
+				const controller=media.vsc;
+				if(!media.isConnected||media.ownerDocument!==document||!controller.div.isConnected||controller.parent!==media.parentNode){
+					controller.remove();
+					attach(media);
 				}
 			}
 		}
-		var documentAndShadowRootObserver=new MutationObserver(function(mutations){
-
-			mutations.forEach(function(mutation){
-				switch(mutation.type){
-					case "childList":
-						mutation.addedNodes.forEach(function(node){
-							if(typeof node==="function"){
-								return;
-							}
-							if(node===document.documentElement){
-								// This happens on sites that use document.write, e.g. watch.sling.com
-								// When the document gets replaced, we lose all event handlers, so we need to reinitialize
-								log("Document was replaced, reinitializing",5);
-								initializeWhenReady(document);
-								return;
-							}
-							checkForVideoAndShadowRoot(node,node.parentNode||mutation.target,true);
-						});
-						mutation.removedNodes.forEach(function(node){
-							if(typeof node==="function"){
-								return;
-							}
-							checkForVideoAndShadowRoot(node,node.parentNode||mutation.target,false);
-						});
-						break;
-					case "attributes":
-						if((mutation.target.attributes["aria-hidden"]&&mutation.target.attributes["aria-hidden"].value==="false")||mutation.target.nodeName==='APPLE-TV-PLUS-PLAYER'){
-							var flattenedNodes=getShadow(document.body);
-							var nodes=flattenedNodes.filter((x)=>x.tagName==="VIDEO");
-							for(let node of nodes){
-								// only add vsc the first time for the apple-tv case (the attribute change is triggered every time you click the vsc)
-								if(node.vsc&&mutation.target.nodeName==='APPLE-TV-PLUS-PLAYER'){
-									continue;
-								}
-								if(node.vsc){
-									node.vsc.remove();
-								}
-								checkForVideoAndShadowRoot(node,node.parentNode||mutation.target,true);
-							}
-						}
-						break;
+		function onMutations(records){
+			const added=new Set();
+			let removed=false;
+			for(const record of records){
+				if(record.type==="attributes"){
+					const target=record.target;
+					if(target.nodeName==="APPLE-TV-PLUS-PLAYER"||target.getAttribute("aria-hidden")==="false"){
+						added.add(target);
+					}
+					continue;
 				}
-			});
-
-		});
-		documentAndShadowRootObserver.observe(document,documentAndShadowRootObserverOptions);
-		checkForVideoAndShadowRoot(document.documentElement,document,true);
-		document.addEventListener("loadedmetadata",event=>{
-			const media=event.composedPath()[0];
-			if(media.isConnected){
-				checkForVideoAndShadowRoot(media,media.parentNode,true);
+				for(const node of record.addedNodes){
+					if(node===document.documentElement){
+						bindListeners();
+					}
+					if(node.nodeType===1){
+						added.add(node);
+					}
+				}
+				if(!removed){
+					removed=Array.from(record.removedNodes).some(node=>node.nodeType===1);
+				}
 			}
-		},true);
-		log("End initializeNow",5);
+			if(removed){
+				cleanup();
+			}
+			for(const node of added){
+				if(!added.has(node.parentNode)){
+					scan(node);
+				}
+			}
+		}
+		// A host may acquire its open shadow root after insertion.
+		function discoverRoots(event){
+			for(const node of event.composedPath()){
+				if(node.shadowRoot&&!observers.has(node.shadowRoot)&&!node.classList.contains("vsc-controller")){
+					scan(node);
+				}
+			}
+		}
+		// document.open() clears listeners. Stable callbacks make rebinding safe.
+		function bindListeners(){
+			window.addEventListener("wheel",handleWheel,{passive:false});
+			document.addEventListener("keydown",handleKeydown,true);
+			document.addEventListener("pointerover",discoverRoots,true);
+			document.addEventListener("focusin",discoverRoots,true);
+			document.addEventListener("loadedmetadata",onMetadata,true);
+		}
+		bindListeners();
+		observe(document);
+		scan(document);
 	}
 	function saveSpeed(controller,speed){
 		controller.speed=speed;
@@ -658,15 +569,27 @@ button.hideButton {
 			},1000);
 		}
 	}
+	function setControllerVisibility(hidden){
+		tc.settings.startHidden=hidden;
+		for(const media of tc.mediaElements){
+			const controller=media.vsc.div;
+			clearTimeout(controller.blinkTimeOut);
+			controller.blinkTimeOut=undefined;
+			controller.classList.toggle("vsc-hidden",hidden);
+		}
+	}
 	function runAction(action,value,e){
 		log("runAction Begin",5);
-		var mediaTags=tc.mediaElements;
-		// Get the controller that was used if called from a button press event e
-		if(e){
-			var targetController=e.target.getRootNode().host;
+		if(action==="display"){
+			// V toggles the saved preference even during a temporary speed flash.
+			const hidden=e?true:!tc.settings.startHidden;
+			setControllerVisibility(hidden);
+			GM_setValue("startHidden",hidden);
+			return;
 		}
-		mediaTags.forEach(function(v){
-			var controller=v.vsc.div;
+		const targetController=e?.target.getRootNode().host;
+		tc.mediaElements.forEach(function(v){
+			const controller=v.vsc.div;
 			// Don't change video speed if the video has a different controller
 			if(e&&!(targetController===controller)){
 				return;
@@ -694,11 +617,6 @@ button.hideButton {
 				}else if(action==="reset"){
 					log("Reset speed",5);
 					resetSpeed(v,1.0);
-				}else if(action==="display"){
-					log("Showing controller",5);
-					clearTimeout(controller.blinkTimeOut);
-					controller.blinkTimeOut=undefined;
-					controller.classList.toggle("vsc-hidden");
 				}else if(action==="drag"){
 					handleDrag(v,e);
 				}else if(action==="fast"){
@@ -747,7 +665,7 @@ button.hideButton {
 		const controller=video.vsc.div;
 		const shadowController=controller.shadowRoot.querySelector("#controller");
 		// Find nearest parent of same size as video parent.
-		var parentElement=controller.parentElement;
+		let parentElement=controller.parentElement||controller.parentNode;
 		while(parentElement.parentNode&&parentElement.parentNode.offsetHeight===parentElement.offsetHeight&&parentElement.parentNode.offsetWidth===parentElement.offsetWidth){
 			parentElement=parentElement.parentNode;
 		}
@@ -759,9 +677,9 @@ button.hideButton {
 			parseInt(shadowController.style.top)
 		];
 		const startDragging=(e)=>{
-			let style=shadowController.style;
-			let dx=e.clientX-initialMouseXY[0];
-			let dy=e.clientY-initialMouseXY[1];
+			const style=shadowController.style;
+			const dx=e.clientX-initialMouseXY[0];
+			const dy=e.clientY-initialMouseXY[1];
 			style.left=initialControllerXY[0]+dx+"px";
 			style.top=initialControllerXY[1]+dy+"px";
 		};

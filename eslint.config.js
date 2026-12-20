@@ -273,6 +273,7 @@ export default [
 				GM_log:"readonly",
 				GM_setValue:"readonly",
 				GM_getValue:"readonly",
+				GM_addValueChangeListener:"readonly",
 				GM_registerMenuCommand:"readonly",
 				GM_unregisterMenuCommand:"readonly",
 				GM_addStyle:"readonly",
