@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Streaming Skips
 // @namespace    https://github.com/N3Cr0Cr0W/userscripts
-// @version      0.26.09.04.1
+// @version      0.26.12.19.0
 // @description  Skips intros, recaps, credits, next episode prompts, and common ads across major streaming sites.
 // @author       N3Cr0Cr0W
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/Streaming.Skips.user.js
@@ -66,23 +66,6 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 				{kind:'xpath',selector:'//button[normalize-space()="Skip Recap"]',name:'Amazon recap'},
 				{kind:'text',values:['Skip Recap'],name:'Amazon recap text'}
 			],
-			outro:[
-				{kind:'css',selector:'[class*=nextupcard-button]',name:'Amazon next episode'},
-				{kind:'css',selector:'[class*=nextupcardhide-button]',name:'Amazon next episode hide'},
-				{kind:'css',selector:'button[aria-label*="Next Episode"]',name:'Amazon next episode aria'},
-				{kind:'css',selector:'button[aria-label*="Next"]',name:'Amazon next generic'},
-				{
-					kind:'css',
-					selector:'div#dv-web-player>div>div:nth-child(1)>div>div>div.webPlayerSDKPlayerContainer>div>div>div>div>div>div>div>div>div>div>div>div>svg>circle',
-					name:'Amazon next episode fallback',
-					click:(element)=>{element.parentElement?.parentElement?.parentElement?.click();}
-				}
-			],
-			ad:[
-				{kind:'css',selector:'.fu4rd6c.f1cw2swo',name:'Amazon self ad'},
-				{kind:'xpath',selector:'//div[normalize-space()="Skip"]',name:'Amazon ad button'},
-				{kind:'text',values:['Skip'],name:'Amazon ad text'}
-			]
 		},
 		crunchyroll:{
 			intro:[
@@ -297,10 +280,9 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			return clickOnce(element,rule.name,rule.click||null);
 		}
 		if(rule.kind==='css'){
+			if(rule.selector?.includes('skipelement')&&document.querySelector('[class*=nextupcard-button]'))return false;
 			const element=document.querySelector(rule.selector);
 			if(typeof rule.when==='function'&&element&&!rule.when(element))return false;
-			// Amazon: don't treat skip-intro as next-episode while the up-next card is up
-			if(rule.selector?.includes('skipelement')&&document.querySelector('[class*=nextupcard-button]'))return false;
 			return clickOnce(element,rule.name,rule.click||null);
 		}
 		return false;
@@ -330,15 +312,37 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		}
 		return Number.parseInt(cleaned,10)||0;
 	}
-	function handleAmazonLike(){
+	const advancedAmazonVideos=new WeakSet();
+	function handleAmazon(){
+		if(!settings.enabled)return;
 		if(isEnabled('recap'))applySkipRules('amazon','recap');
 		if(isEnabled('intro'))applySkipRules('amazon','intro');
-		if(isEnabled('ads'))applySkipRules('amazon','ad');
-		if(isEnabled('outro'))applySkipRules('amazon','outro');
-		const video=getVideo();
-		if(!video||video.paused||video.currentTime<=0)return;
-		const adTimer=document.querySelector('.dv-player-fullscreen .atvwebplayersdk-ad-timer-remaining-time');
-		const adTime=parseAdTime(adTimer?.textContent||'');
+		const video=Array.from(document.querySelectorAll('#dv-web-player video, .dv-player-fullscreen video, .webPlayerSDKPlayerContainer video')).find(v=>!v.paused&&!v.ended&&isVisible(v));
+		const player=video?.closest('#dv-web-player')||video?.closest('.dv-player-fullscreen, .webPlayerSDKPlayerContainer');
+		if(!player)return;
+		const {currentTime,duration}=video;
+		// A reused video can still have the previous episode's end card at startup.
+		const nearEnd=Number.isFinite(duration)&&duration>0&&currentTime>=duration*0.85&&currentTime<=duration;
+		if(!nearEnd)advancedAmazonVideos.delete(video);
+		const timer=player.querySelector('.atvwebplayersdk-ad-timer-remaining-time');
+		const inAd=isVisible(timer);
+		const card=player.querySelector('[class*="nextupcard-wrapper"]');
+		if(!inAd&&nearEnd&&isVisible(card)){
+			if(!isEnabled('outro')||video.seeking||advancedAmazonVideos.has(video))return;
+			const episode=card.querySelector('[class*="nextupcard-episode"]');
+			const next=card.querySelector('[class*="nextupcard-button"]');
+			if(!episode?.textContent.trim()||!next||next.disabled||next.getAttribute('aria-disabled')==='true')return;
+			if(clickOnce(next,'Amazon next episode'))advancedAmazonVideos.add(video);
+			return;
+		}
+		if(!isEnabled('ads'))return;
+		for(const button of player.querySelectorAll('button, [role="button"], .fu4rd6c.f1cw2swo')){
+			if(button.disabled||button.closest('[class*="nextupcard"]'))continue;
+			const label=normalizeText(button.textContent)||normalizeText(button.getAttribute('aria-label'));
+			if(label==='skip'&&(inAd||button.matches('.fu4rd6c.f1cw2swo'))&&clickOnce(button,'Amazon ad'))return;
+		}
+		if(!inAd||currentTime<=0||video.seeking)return;
+		const adTime=parseAdTime(timer.textContent);
 		if(adTime>1&&lastAmazonAdTime!==adTime){
 			lastAmazonAdTime=adTime;
 			video.currentTime+=Math.min(adTime-1,90);
@@ -401,12 +405,9 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		if(isEnabled('intro'))applySkipRules('hidive','intro');
 		if(isEnabled('outro'))applySkipRules('hidive','outro');
 	}
-	function handleAmazonPrimeAndImdb(){
-		handleAmazonLike();
-	}
 	function runHandlers(){
 		if(host.includes('amazon.')||host.includes('primevideo.')||host.includes('imdb.com')){
-			handleAmazonPrimeAndImdb();
+			handleAmazon();
 		}
 		if(host.includes('crunchyroll.com'))handleCrunchyroll();
 		if(host.includes('disneyplus.com'))handleDisney();
