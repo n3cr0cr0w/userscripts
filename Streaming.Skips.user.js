@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Streaming Skips
 // @namespace    https://github.com/N3Cr0Cr0W/userscripts
-// @version      0.26.12.19.0
+// @version      0.26.12.19.1
 // @description  Skips intros, recaps, credits, next episode prompts, and common ads across major streaming sites.
 // @author       N3Cr0Cr0W
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/Streaming.Skips.user.js
@@ -55,18 +55,6 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 	const menuCommandIds={};
 	const log=(...args)=>{if(typeof GM_log==='function')GM_log(args.join(' '));else console.log(...args);};
 	const skips={
-		amazon:{
-			intro:[
-				{kind:'css',selector:'[class*=skipelement]',name:'Amazon skip element'},
-				{kind:'xpath',selector:'//button[normalize-space()="Skip Intro"]',name:'Amazon intro'},
-				{kind:'text',values:['Skip Intro','Vorspann überspringen','Pular abertura'],name:'Amazon intro text'}
-			],
-			recap:[
-				{kind:'css',selector:'[class*=skipelement]',name:'Amazon skip element'},
-				{kind:'xpath',selector:'//button[normalize-space()="Skip Recap"]',name:'Amazon recap'},
-				{kind:'text',values:['Skip Recap'],name:'Amazon recap text'}
-			],
-		},
 		crunchyroll:{
 			intro:[
 				{kind:'text',values:['SKIP INTRO','SKIP PREVIEW','skip intro','skip preview'],name:'Crunchyroll intro/preview'}
@@ -225,10 +213,6 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		if(label)log(label);
 		return true;
 	}
-	function clickByXPath(xpath,label){
-		const element=document.evaluate(xpath,document,null,XPathResult.FIRST_ORDERED_NODE_TYPE,null).singleNodeValue;
-		return clickOnce(element,label);
-	}
 	function isPlaybackControl(element,normalizedText){
 		const text=normalizedText||'';
 		const aria=normalizeText(element?.getAttribute?.('aria-label')||'');
@@ -272,7 +256,6 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 	}
 	function executeRule(rule){
 		if(!rule)return false;
-		if(rule.kind==='xpath')return clickByXPath(rule.selector,rule.name);
 		if(rule.kind==='text')return clickByText(rule.values||[],document,rule.name);
 		if(rule.kind==='shadow'){
 			const element=resolveShadowElement(rule);
@@ -280,7 +263,6 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			return clickOnce(element,rule.name,rule.click||null);
 		}
 		if(rule.kind==='css'){
-			if(rule.selector?.includes('skipelement')&&document.querySelector('[class*=nextupcard-button]'))return false;
 			const element=document.querySelector(rule.selector);
 			if(typeof rule.when==='function'&&element&&!rule.when(element))return false;
 			return clickOnce(element,rule.name,rule.click||null);
@@ -313,10 +295,30 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		return Number.parseInt(cleaned,10)||0;
 	}
 	const advancedAmazonVideos=new WeakSet();
+	function skipAmazonOpening(){
+		const intro=isEnabled('intro');
+		const recap=isEnabled('recap');
+		if(!intro&&!recap)return false;
+		// Prime can render the skip overlay outside the active video's container.
+		for(const button of document.querySelectorAll('[class*="skipelement"], button, [role="button"]')){
+			if(button.disabled||button.getAttribute('aria-disabled')==='true')continue;
+			const labels=[button.getAttribute('aria-label'),button.getAttribute('title'),button.textContent].map(normalizeText);
+			const dedicated=button.matches('[class*="skipelement"]');
+			if(!dedicated&&!labels.some(label=>label.startsWith('skip ')))continue;
+			if(button.closest('[class*="nextupcard"]')||labels.some(label=>/\b(next|credits|preview|trailer|ads?)\b/.test(label)))continue;
+			const action=labels.find(label=>/^skip (intro|recap)\b/.test(label));
+			if(action){
+				const category=action.startsWith('skip intro')?'intro':'recap';
+				if(isEnabled(category)&&clickOnce(button,'Amazon '+category))return true;
+			}else if(dedicated&&intro&&recap&&labels.every(label=>!label||label==='skip')){
+				if(clickOnce(button,'Amazon intro/recap'))return true;
+			}
+		}
+		return false;
+	}
 	function handleAmazon(){
 		if(!settings.enabled)return;
-		if(isEnabled('recap'))applySkipRules('amazon','recap');
-		if(isEnabled('intro'))applySkipRules('amazon','intro');
+		if(skipAmazonOpening())return;
 		const video=Array.from(document.querySelectorAll('#dv-web-player video, .dv-player-fullscreen video, .webPlayerSDKPlayerContainer video')).find(v=>!v.paused&&!v.ended&&isVisible(v));
 		const player=video?.closest('#dv-web-player')||video?.closest('.dv-player-fullscreen, .webPlayerSDKPlayerContainer');
 		if(!player)return;
