@@ -7,7 +7,7 @@
 // @author		N3Cr0Cr0W
 // @license		MIT
 // @match		https://www.youtube.com/*
-// @version		0.26.12.24.1
+// @version		0.26.12.24.2
 // @run-at		document-idle
 // @grant		GM_getValue
 // @grant		GM_setValue
@@ -28,6 +28,7 @@
 	// Saved by a click on this page. These are not hidden until the next page, so a misclick can be undone.
 	const justSaved=new Set();
 	let edits=0;
+	let loads=0;
 
 	const style=document.createElement('style');
 	style.textContent=`
@@ -181,12 +182,13 @@
 	// Tick videos that are already saved. The page lists the first 100.
 	async function loadSaved(){
 		const startEdits=edits;
+		const load=++loads;
 		try{
 			const response=await fetch('/playlist?list=WL');
 			if(!response.ok)throw new Error(`HTTP ${response.status}`);
 			const page=await response.text();
-			// A click made while this was loading is newer than the list.
-			if(edits!==startEdits||pending.size)return;
+			// A click or another load started since then is newer than this list.
+			if(edits!==startEdits||pending.size||load!==loads)return;
 			saved.clear();
 			for(const match of page.matchAll(/"playlistVideoRenderer":\{"videoId":"([\w-]{11})"/g))saved.add(match[1]);
 			update();
@@ -205,6 +207,16 @@
 		update();
 		loadSaved();
 	});
+	// Changes made in another tab or on another device.
+	window.addEventListener('focus',loadSaved);
+	// Switching feeds on the home page is not a page change.
+	document.addEventListener('click',event=>{
+		if(event.target.closest?.('yt-chip-cloud-chip-renderer'))loadSaved();
+	},true);
+	// YouTube's own save buttons all send this request. Wait a moment so the list includes the change.
+	new PerformanceObserver(list=>{
+		if(list.getEntries().some(entry=>entry.name.includes('/browse/edit_playlist')))setTimeout(loadSaved,1000);
+	}).observe({type:'resource'});
 	update();
 	loadSaved();
 })();
