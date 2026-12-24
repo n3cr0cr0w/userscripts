@@ -1,24 +1,32 @@
 // ==UserScript==
 // @name		YouTube Watch Later Button
 // @namespace		https://github.com/N3Cr0Cr0W/userscripts
-// @description		Adds a one-click Watch Later toggle to the top right of YouTube video thumbnails
+// @description		Adds a one-click Watch Later toggle to the top right of YouTube video thumbnails. With "YouTube: Hide Watched Videos" by EvHaus installed, also adds a button to dim or hide saved videos
 // @downloadURL		https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/YT.watch.later.user.js
 // @updateURL		https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/YT.watch.later.user.js
 // @author		N3Cr0Cr0W
 // @license		MIT
 // @match		https://www.youtube.com/*
-// @version		0.26.12.24.0
+// @version		0.26.12.24.1
 // @run-at		document-idle
-// @grant		none
+// @grant		GM_getValue
+// @grant		GM_setValue
+// @grant		unsafeWindow
 // @noframes
 // ==/UserScript==
 
 (function(){
 	'use strict';
-	if(!window.ytcfg?.get('LOGGED_IN'))return;
+	if(!unsafeWindow.ytcfg?.get('LOGGED_IN'))return;
 	const BUTTON_CLASS='wl-toggle';
+	const DIMMED_CLASS='wl-dimmed';
+	const HIDDEN_CLASS='wl-hidden';
+	const SECTIONS={'/':'home','/watch':'watch','/results':'search','/playlist':'playlist','/feed/subscriptions':'subscriptions','/feed/history':'history'};
+	const CARDS='ytd-rich-item-renderer,ytd-video-renderer,ytd-grid-video-renderer,ytd-compact-video-renderer,ytd-playlist-video-renderer';
 	const saved=new Set();
 	const pending=new Set();
+	// Saved by a click on this page. These are not hidden until the next page, so a misclick can be undone.
+	const justSaved=new Set();
 	let edits=0;
 
 	const style=document.createElement('style');
@@ -30,8 +38,23 @@
 		.${BUTTON_CLASS}.saved::before{content:"\\2713";}
 		.${BUTTON_CLASS}.failed{background:#b00020;}
 		.${BUTTON_CLASS}.failed::before{content:"!";}
+		.${DIMMED_CLASS}{opacity:.3;}
+		.${HIDDEN_CLASS}{display:none!important;}
+		.YT-HWV-BUTTONS:has(+.wl-control){padding-right:45px;}
+		.wl-control{flex:none;margin:0 21px 0 -61px;}
+		.wl-control:not(.hiding) .slash{display:none;}
+		.wl-control:disabled{opacity:.2;cursor:not-allowed;}
 	`;
 	document.head.append(style);
+
+	const isWatchLater=()=>location.pathname==='/playlist'&&new URLSearchParams(location.search).get('list')==='WL';
+
+	// Each kind of page remembers its own setting.
+	function getSection(){
+		if(/^\/(@|(channel|c|user)\/)/.test(location.pathname))return 'channel';
+		return SECTIONS[location.pathname]||'other';
+	}
+	const getState=()=>isWatchLater()?'normal':GM_getValue(`state_${getSection()}`,'normal');
 
 	function getVideoId(thumbnail){
 		const href=(thumbnail.closest('a')||thumbnail.querySelector('a'))?.href;
@@ -74,8 +97,12 @@
 		try{
 			await editWatchLater(videoId,add);
 			edits++;
-			if(add)saved.add(videoId);
-			else saved.delete(videoId);
+			if(add){
+				saved.add(videoId);
+				justSaved.add(videoId);
+			}else{
+				saved.delete(videoId);
+			}
 		}catch(error){
 			console.error('Watch Later failed:',error);
 			button.classList.add('failed');
@@ -86,12 +113,53 @@
 		}
 	}
 
+	const control=document.createElement('button');
+	control.type='button';
+	// The second class is the other script's button style.
+	control.className='wl-control YT-HWV-BUTTON';
+	const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');
+	for(const [name,value] of Object.entries({width:24,height:24,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':2}))icon.setAttribute(name,value);
+	for(const [className,line] of [['clock','M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 7v5l3.5 2'],['slash','M3 3l18 18']]){
+		const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+		path.setAttribute('class',className);
+		path.setAttribute('d',line);
+		icon.append(path);
+	}
+	control.append(icon);
+	control.addEventListener('click',()=>{
+		const section=getSection();
+		// Sorting a playlist drags its rows, which fails for hidden ones, so those are only dimmed.
+		const states=section==='playlist'?['normal','dimmed']:['normal','dimmed','hidden'];
+		GM_setValue(`state_${section}`,states[(states.indexOf(getState())+1)%states.length]);
+		justSaved.clear();
+		update();
+	});
+
+	// Optional: the hide button needs "YouTube: Hide Watched Videos" by EvHaus (https://github.com/EvHaus/youtube-hide-watched).
+	// That script rebuilds its button group on every page change.
+	// Sitting beside the group instead of in it avoids an endless loop between the scripts.
+	function updateControl(state){
+		const group=document.querySelector('.YT-HWV-BUTTONS');
+		if(group&&group.nextElementSibling!==control)group.after(control);
+		control.classList.toggle('hiding',state==='hidden');
+		control.classList.toggle('YT-HWV-BUTTON-DISABLED',state!=='normal');
+		control.disabled=isWatchLater();
+		control.title=control.disabled?'Not available on the Watch Later page':`Toggle Watch Later Videos : currently "${state}" for section "${getSection()}"`;
+	}
+
 	function update(){
+		let state=getState();
+		updateControl(state);
+		// Without the button there would be no way to show the videos again.
+		if(!control.isConnected)state='normal';
 		// Everything on the Watch Later page is already saved, so it needs no buttons.
-		const isWatchLater=location.pathname==='/playlist'&&new URLSearchParams(location.search).get('list')==='WL';
+		const skip=isWatchLater();
 		for(const thumbnail of document.querySelectorAll('ytd-thumbnail,yt-thumbnail-view-model')){
 			let button=thumbnail.querySelector(`:scope>.${BUTTON_CLASS}`);
-			const videoId=isWatchLater?null:getVideoId(thumbnail);
+			const videoId=skip?null:getVideoId(thumbnail);
+			const card=thumbnail.closest(CARDS)||thumbnail.closest('yt-lockup-view-model');
+			card?.classList.toggle(DIMMED_CLASS,state==='dimmed'&&saved.has(videoId));
+			card?.classList.toggle(HIDDEN_CLASS,state==='hidden'&&saved.has(videoId)&&!justSaved.has(videoId));
 			if(!videoId){
 				button?.remove();
 				continue;
@@ -133,6 +201,7 @@
 	}).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['href']});
 	// Moving between pages does not reload the script, so pick up changes made elsewhere.
 	document.addEventListener('yt-navigate-finish',()=>{
+		justSaved.clear();
 		update();
 		loadSaved();
 	});
