@@ -55,8 +55,8 @@ const densePlugin = {
 					if (!rightToken){
 						return;
 					}
-					// Keep spacing in ambiguous cases like a + +b / a - -b.
-					if ((node.operator === "+" || node.operator === "-") && (rightToken.value === "+" || rightToken.value === "-")){
+					// Keep spacing in ambiguous cases like a + +b / a - -b / a + ++b.
+					if ((node.operator === "+" || node.operator === "-") && /^[+-]/.test(rightToken.value)){
 						return;
 					}
 					const immediateRightToken = sourceCode.getTokenAfter(operatorToken);
