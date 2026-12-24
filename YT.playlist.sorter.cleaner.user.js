@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Playlist Sorter and Cleaner
 // @namespace    https://github.com/N3Cr0Cr0W/userscripts
-// @version      0.26.09.04.0
+// @version      0.26.12.24.1
 // @description  Sorts and cleans YouTube playlists with a modern UI and precise video removal
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/YT.playlist.sorter.cleaner.user.js
 // @updateURL    https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/YT.playlist.sorter.cleaner.user.js
@@ -14,18 +14,6 @@
 // @grant        unsafeWindow
 // @run-at       document-idle
 // ==/UserScript==
-
-// WORKAROUND: This document requires TrustedHTML assignment
-if(window.trustedTypes&&window.trustedTypes.createPolicy){
-	if(!window.trustedTypes.defaultPolicy){
-		const passThroughFn=(x)=>x;
-		window.trustedTypes.createPolicy('default',{
-			createHTML:passThroughFn,
-			createScriptURL:passThroughFn,
-			createScript:passThroughFn,
-		});
-	}
-}
 
 (function(){
 	'use strict';
@@ -93,19 +81,29 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		const titleEl=element.querySelector('#video-title, .ytLockupMetadataViewModelTitle, h3 a');
 		return titleEl?.textContent.trim()||'';
 	};
+	const getVideoURL=(element)=>element.querySelector('a#thumbnail, a.ytLockupViewModelContentImage, a.ytLockupMetadataViewModelTitle')?.href;
+	const getVideoId=(element)=>{
+		try{
+			const url=new URL(getVideoURL(element));
+			return url.searchParams.get('v')||url.pathname.match(/^\/shorts\/([^/]+)/)?.[1]||null;
+		}catch{
+			return null;
+		}
+	};
+	const getDelay=()=>{
+		const delay=parseInt(document.getElementById(`${SCRIPT_PREFIX}-delay`).value,10);
+		return delay>=0?delay:500;
+	};
+	const isValidPercentage=(value)=>Number(value)>=1&&Number(value)<=100;
 	const getChannelName=(element)=>{
 		const channelEl=element.querySelector('.ytd-channel-name a, yt-content-metadata-view-model a, .ytContentMetadataViewModelMetadataRow a');
 		return channelEl?.textContent.trim()||'';
 	};
 	const getDuration=(element)=>{
-		const durationString=(
-			element.querySelector('span.ytd-thumbnail-overlay-time-status-renderer, badge-shape .ytBadgeShapeText, .ytBadgeShapeText')?.textContent||''
-		).trim();
-		const timeParts=durationString.split(':').map(Number);
-		if(timeParts.length===2){
-			return timeParts[0]*60+timeParts[1];
-		}else if(timeParts.length===3){
-			return timeParts[0]*3600+timeParts[1]*60+timeParts[2];
+		// Badges can also hold text such as "4K", so take the first one with a time.
+		for(const badge of element.querySelectorAll('span.ytd-thumbnail-overlay-time-status-renderer, badge-shape .ytBadgeShapeText, .ytBadgeShapeText')){
+			const time=badge.textContent.match(/\b\d+(?::\d{2}){1,2}\b/)?.[0];
+			if(time)return time.split(':').reduce((total,part)=>total*60+Number(part),0);
 		}
 		return 0;
 	};
@@ -139,10 +137,6 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		}
 		return percent??0;
 	};
-	const isVideoWatched=(element)=>{
-		const watchedPercentage=parseInt(GM_getValue(`${SCRIPT_PREFIX}_watchedPercentage`,75),10);
-		return getProgressPercent(element)>=watchedPercentage;
-	};
 	const getMenuButton=(item)=>{
 		return item.querySelector('button[aria-label="More actions"]')
 			||item.querySelector('button[aria-label="Action menu"]')
@@ -158,7 +152,8 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			...document.querySelectorAll('yt-list-item-view-model [role="menuitem"]'),
 			...document.querySelectorAll('[role="menuitem"]'),
 		];
-		return candidates.find((el)=>/remove from/i.test(el.textContent||''))||null;
+		// Closed menus stay in the page, so only consider visible items.
+		return candidates.find((el)=>el.getClientRects().length&&/remove from (?!queue)/i.test(el.textContent||''))||null;
 	};
 
 	const fireMouseEvent=(type,elem,centerX,centerY)=>{
@@ -204,37 +199,53 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 	// --- CORE LOGIC ---
 	async function scrollToBottom(){
 		const scrollElement=document.documentElement;
-		let lastScrollTop=-1;
-		while(scrollElement.scrollTop!==lastScrollTop){
-			lastScrollTop=scrollElement.scrollTop;
+		let lastHeight=-1;
+		let unchanged=0;
+		// Slow connections can take longer than one check to load more videos.
+		while(unchanged<3){
 			scrollElement.scrollTop=scrollElement.scrollHeight;
 			await new Promise(resolve=>setTimeout(resolve,500));
+			unchanged=scrollElement.scrollHeight===lastHeight?unchanged+1:0;
+			lastHeight=scrollElement.scrollHeight;
 		}
 	}
 
+	let busy=false;
 	async function performAction(actionFn){
-		await scrollToBottom();
-		await actionFn();
+		if(busy)return;
+		busy=true;
+		const buttons=['sort','remove-watched','remove-duplicates'].map(name=>document.getElementById(`${SCRIPT_PREFIX}-${name}-btn`));
+		buttons.forEach(button=>{button.disabled=true;});
+		try{
+			await scrollToBottom();
+			await actionFn();
+		}finally{
+			busy=false;
+			buttons.forEach(button=>{button.disabled=false;});
+		}
 	}
 
 	async function sortPlaylist(sortOrder){
-		const sortBtn=document.getElementById(`${SCRIPT_PREFIX}-sort-btn`);
 		const stopBtn=document.getElementById(`${SCRIPT_PREFIX}-stop-sort-btn`);
 		let stopSort=false;
+		let failure='';
+		let lastOrder='';
+		let unchanged=0;
 
-		sortBtn.disabled=true;
 		stopBtn.style.display='inline-block';
 		const originalStopOnclick=stopBtn.onclick;
 		stopBtn.onclick=()=>{stopSort=true;};
 
-		const delay=parseInt(document.getElementById(`${SCRIPT_PREFIX}-delay`).value,10);
-		const getVideoURL=(element)=>element.querySelector('a#thumbnail, a.ytLockupViewModelContentImage, a.ytLockupMetadataViewModelTitle')?.href;
+		const delay=getDelay();
 
 		try{
 			let isSorted=false;
 			while(!isSorted&&!stopSort){
 				let playlistItems=getPlaylistItems();
-				if(playlistItems.length===0)break;
+				if(playlistItems.length===0){
+					failure='no videos found';
+					break;
+				}
 
 				const getSortableValue=(item)=>{
 					switch(sortOrder){
@@ -249,6 +260,18 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 					id:getVideoURL(item),
 					value:getSortableValue(item),
 				}));
+
+				if(videos.some(v=>!v.id)){
+					failure='a video has no link';
+					break;
+				}
+				const order=videos.map(v=>v.id).join('\n');
+				unchanged=order===lastOrder?unchanged+1:0;
+				lastOrder=order;
+				if(unchanged>=3){
+					failure='dragging did not change the order';
+					break;
+				}
 
 				const sortedVideos=[...videos];
 				if(sortOrder.endsWith('-asc')){
@@ -268,12 +291,12 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 					const targetItemId=sortedVideos[i].id;
 
 					if(currentItemId!==targetItemId){
-						const itemToMoveElement=playlistItems.find(p=>getVideoURL(p)===targetItemId);
+						// Rows before i are already placed, and may hold another copy of this video.
+						const itemToMoveElement=playlistItems.find((p,j)=>j>i&&getVideoURL(p)===targetItemId);
 						const dropTargetElement=playlistItems[i];
 
 						if(!itemToMoveElement||!dropTargetElement){
-							console.error("Could not find elements for drag/drop");
-							stopSort=true;
+							failure='could not find elements for drag/drop';
 							break;
 						}
 
@@ -295,17 +318,20 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 				}
 
 				if(!dragged){
-					isSorted=true;
+					failure=failure||'no drag handles; set the playlist order to Manual';
+					break;
 				}
 			}
 		}catch(e){
+			failure='unexpected error';
 			console.error("Error during sort:",e);
 		}finally{
-			sortBtn.disabled=false;
 			stopBtn.style.display='none';
 			stopBtn.onclick=originalStopOnclick;
 			if(stopSort){
 				console.log('Sort stopped by user.');
+			}else if(failure){
+				console.error(`Sort failed: ${failure}.`);
 			}else{
 				console.log('Sort finished.');
 				GM_setValue(`${SCRIPT_PREFIX}_lastSort`,sortOrder);
@@ -313,17 +339,19 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		}
 	}
 
-	async function removeVideo(item,delay){
+	async function removeVideo(item,videoId,delay){
+		// YouTube can reuse a row for another video, so recheck before each click.
+		const isSameVideo=()=>item.isConnected&&getVideoId(item)===videoId;
 		item.scrollIntoView({block:'center',inline:'nearest'});
 		await new Promise(resolve=>setTimeout(resolve,Math.min(delay,250)));
 
 		const menuButton=getMenuButton(item);
-		if(!menuButton)return false;
+		if(!menuButton||!isSameVideo())return false;
 		menuButton.click();
 		await new Promise(resolve=>setTimeout(resolve,delay));
 
 		const removeItem=getRemoveMenuItem();
-		if(removeItem){
+		if(removeItem&&isSameVideo()){
 			removeItem.click();
 			await new Promise(resolve=>setTimeout(resolve,delay));
 			return true;
@@ -332,32 +360,60 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		return false;
 	}
 
-	async function removeWatchedVideos(){
-		const delay=parseInt(document.getElementById(`${SCRIPT_PREFIX}-delay`).value,10);
-		const playlistItems=getPlaylistItems();
-		for(const item of playlistItems){
-			if(isVideoWatched(item)){
-				await removeVideo(item,delay);
+	// Removes copies of a video, last one first, until only `keep` are left.
+	async function removeCopies(videoId,keep,delay){
+		const getCopies=()=>getPlaylistItems().filter(item=>getVideoId(item)===videoId);
+		let copies=getCopies();
+		while(copies.length>keep){
+			if(!await removeVideo(copies[copies.length-1],videoId,delay))return;
+			// Wait for the row to go, so the same removal is never repeated.
+			let remaining=getCopies();
+			for(let i=0;i<20&&remaining.length>=copies.length;i++){
+				await new Promise(resolve=>setTimeout(resolve,250));
+				remaining=getCopies();
 			}
+			if(remaining.length>=copies.length)return;
+			copies=remaining;
+		}
+	}
+
+	async function removeWatchedVideos(){
+		const watchedPercentage=document.getElementById(`${SCRIPT_PREFIX}-watched-percentage`).value;
+		if(!isValidPercentage(watchedPercentage)){
+			window.alert('Nothing was removed. Enter a Watched % between 1 and 100.');
+			return;
+		}
+		const watched=getPlaylistItems().filter(item=>getProgressPercent(item)>=Number(watchedPercentage));
+		// Rows without a readable video ID are left alone.
+		const videoIds=new Set(watched.map(getVideoId).filter(Boolean));
+		const delay=getDelay();
+		for(const videoId of videoIds){
+			await removeCopies(videoId,0,delay);
 		}
 	}
 
 	async function removeDuplicateVideos(){
-		const delay=parseInt(document.getElementById(`${SCRIPT_PREFIX}-delay`).value,10);
-		const duplicates=new Set();
-		const playlistItems=getPlaylistItems();
-		for(const item of playlistItems){
-			const videoTitle=getVideoTitle(item);
-			if(duplicates.has(videoTitle)){
-				await removeVideo(item,delay);
-			}else{
-				duplicates.add(videoTitle);
-			}
+		// Different videos can share a title, so compare video IDs.
+		const videoIds=new Set(getPlaylistItems().map(getVideoId).filter(Boolean));
+		const delay=getDelay();
+		for(const videoId of videoIds){
+			await removeCopies(videoId,1,delay);
 		}
 	}
 
 	// --- UI AND INITIALIZATION ---
 	function init(){
+		if(document.getElementById(`${SCRIPT_PREFIX}-sort-order`))return true;
+		// YouTube also keeps hidden headers from other pages, so only use a visible one.
+		const findVisible=(selector)=>Array.from(document.querySelectorAll(selector)).find(el=>el.getClientRects().length);
+		const targetContainer=
+			findVisible(".thumbnail-and-metadata-wrapper")||
+			findVisible(".yt-page-header-view-model__page-header-content")||
+			findVisible(".ytPageHeaderViewModelContent")||
+			findVisible("ytd-playlist-sidebar-primary-info-renderer")||
+			findVisible("yt-page-header-view-model");
+		if(!targetContainer||!document.querySelector('ytd-playlist-video-list-renderer, yt-lockup-view-model, ytd-playlist-video-renderer'))return false;
+
 		const controlsContainer=document.createElement("div");
 		controlsContainer.className="playlist-actions-container";
 
@@ -462,44 +518,34 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		controlsContainer.appendChild(settingsRow);
 
 		// --- Attach to page ---
-		let targetContainer=
-			document.querySelector(".thumbnail-and-metadata-wrapper")||
-			document.querySelector(".yt-page-header-view-model__page-header-content")||
-			document.querySelector(".ytPageHeaderViewModelContent")||
-			document.querySelector("ytd-playlist-sidebar-primary-info-renderer")||
-			document.querySelector("yt-page-header-view-model");
-		if(targetContainer){
-			targetContainer.appendChild(controlsContainer);
+		targetContainer.appendChild(controlsContainer);
 
-			// Restore last sort
-			sortSelect.value=lastSort;
+		// Restore last sort
+		sortSelect.value=lastSort;
 
-			// Event listeners
-			sortBtn.addEventListener("click",()=>performAction(()=>sortPlaylist(sortSelect.value))
-			);
-			removeWatchedBtn.addEventListener("click",()=>performAction(removeWatchedVideos)
-			);
-			removeDupBtn.addEventListener("click",()=>performAction(removeDuplicateVideos)
-			);
-			delayInput.addEventListener("change",(e)=>{
-				GM_setValue(`${SCRIPT_PREFIX}_delay`,e.target.value);
-			});
-			watchedInput.addEventListener("change",(e)=>{
+		// Event listeners
+		sortBtn.addEventListener("click",()=>performAction(()=>sortPlaylist(sortSelect.value)));
+		removeWatchedBtn.addEventListener("click",()=>performAction(removeWatchedVideos));
+		removeDupBtn.addEventListener("click",()=>performAction(removeDuplicateVideos));
+		delayInput.addEventListener("change",()=>{
+			GM_setValue(`${SCRIPT_PREFIX}_delay`,getDelay());
+		});
+		watchedInput.addEventListener("change",(e)=>{
+			if(isValidPercentage(e.target.value)){
 				GM_setValue(`${SCRIPT_PREFIX}_watchedPercentage`,e.target.value);
-			});
-		}
+			}
+		});
+		return true;
 	}
 
 	// --- RUN ---
-	const observer=new MutationObserver((mutations,obs)=>{
-		if(document.querySelector('ytd-playlist-video-list-renderer, yt-lockup-view-model, ytd-playlist-video-renderer')){
-			init();
-			obs.disconnect();
-		}
-	});
-
-	observer.observe(document.body,{
-		childList:true,
-		subtree:true
-	});
+	if(!init()){
+		const observer=new MutationObserver((mutations,obs)=>{
+			if(init())obs.disconnect();
+		});
+		observer.observe(document.body,{
+			childList:true,
+			subtree:true
+		});
+	}
 })();
