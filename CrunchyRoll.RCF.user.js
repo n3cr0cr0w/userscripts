@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crunchyroll Release Calendar Filter
 // @namespace    https://github.com/N3Cr0Cr0W/userscripts
-// @version      0.26.10.28.0
+// @version      0.26.12.24.0
 // @description  Adds a filter to the Crunchyroll release calendar
 // @author       N3Cr0Cr0W
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/CrunchyRoll.RCF.user.js
@@ -9,25 +9,12 @@
 // @license      MIT
 // @match        https://www.crunchyroll.com/simulcastcalendar*
 // @match        https://www.crunchyroll.com/releasecalendar*
-// @grant        GM_listValues
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
 // @grant        GM_addStyle
 // @run-at       document-idle
 // ==/UserScript==
-
-// WORKAROUND: This document requires TrustedHTML assignment
-if(window.trustedTypes&&window.trustedTypes.createPolicy){
-	if(!window.trustedTypes.defaultPolicy){
-		const passThroughFn=(x)=>x;
-		window.trustedTypes.createPolicy('default',{
-			createHTML:passThroughFn,
-			createScriptURL:passThroughFn,
-			createScript:passThroughFn,
-		});
-	}
-}
 
 (function(){
 	'use strict';
@@ -74,7 +61,9 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			'Thai':'ไทย (thTH)',
 			'Chinese (Traditional)':'中文(台灣) (zhTW)',
 		};
-		return displayLabels[lang]||lang;
+		// Saved languages are lowercase.
+		const key=Object.keys(displayLabels).find(name=>name.toLowerCase()===lang.toLowerCase());
+		return displayLabels[key]||lang;
 	}
 	GM_addStyle(`
 		#cr-rs-filter-menu{display:flex;align-items:center;justify-content:space-around;padding:10px;background-color:#23252b;border-radius:4px;margin-bottom:15px;gap:15px;flex-wrap:wrap;}
@@ -105,6 +94,7 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 	const CRRS_FILTER_MENU_LOCK_BTN_ID='cr-rs-filter-menu-lock-filters';
 	const CRRS_HIDDEN_COUNT_CLASS_NAME='cr-rs-filter-hidden-count';
 	const ALL_DUB_LANGUAGES=['Chinese (Traditional)','中文 (普通话)','हिंदी','Arabic','Bahasa Indonesia','Castilian','Catalan','Deutsch','English','English-IN','Español (América Latina)','European-Portuguese','French','Français','German','Hindi','Italian','Japanese','Korean','Mandarin','Polish','Portuguese','Português (Brasil)','Russian','Spanish','Tagalog','Tamil','Telugu','Thai'];
+	const DUB_LANGUAGE_NAMES=new Set(ALL_DUB_LANGUAGES.map(language=>language.toLowerCase()));
 	const DEFAULT_DUB_LANGUAGES=['English','Spanish','French','German'];
 	const URL_LANG_CODE_MAP={
 		ARME:'Arabic',
@@ -188,21 +178,18 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			this.isDub=this.dubLanguages.length>0;
 			let match;
 			if(!this.isDub){
-				match=this.seasonTitle.match(Content.#regexp);
-				if(match){
+				let titleLanguage=null;
+				if(Content.#regexp_for_english_dub_special_case.test(this.seasonTitle)){
+					titleLanguage="English";
+				}else{
+					// Titles can also end in a year, such as "Fruits Basket (2019)".
+					match=this.seasonTitle.match(Content.#regexp)||this.seasonTitle.match(Content.#regexp_for_cr_anime_awards);
+					if(match&&(match[3]||DUB_LANGUAGE_NAMES.has(match[2].trim().toLowerCase())))titleLanguage=match[2].trim();
+				}
+				if(titleLanguage){
 					this.isDub=true;
-					this.dubLanguage=match[2].trim();
-					this.dubLanguages=[this.dubLanguage];
-					this.hasSub=false;
-				}else if(Content.#regexp_for_english_dub_special_case.test(this.seasonTitle)){
-					this.isDub=true;
-					this.dubLanguage="English";
-					this.dubLanguages=[this.dubLanguage];
-					this.hasSub=false;
-				}else if((match=this.seasonTitle.match(Content.#regexp_for_cr_anime_awards))){
-					this.isDub=true;
-					this.dubLanguage=match[2];
-					this.dubLanguages=[this.dubLanguage];
+					this.dubLanguage=titleLanguage;
+					this.dubLanguages=[titleLanguage];
 					this.hasSub=false;
 				}
 			}
@@ -382,7 +369,7 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			};
 		}
 		apply(){this.week.applyFilter(this.state);}
-		updateDubFilter(mode,list){this.state.hideAllSubs=(mode==='only');this.state.hideAllDubs=(mode==='hide');this.state.dubsShown=(mode==='hide')?[]:list;this.apply();}
+		updateDubFilter(mode,list){this.state.hideAllSubs=(mode==='only');this.state.hideAllDubs=(mode==='hide');this.state.dubsShown=list;this.apply();}
 		updateMainLanguages(langs){this.state.mainLanguages=langs;this.state.dubsShown=this.state.dubsShown.filter(l=>this.state.mainLanguages.includes(l));this.apply();}
 		updateQueueFilter(mode){this.state.hideInQueue=(mode==='hide');this.state.showOnlyInQueue=(mode==='only');this.apply();}
 		updatePremiereFilter(mode){this.state.hidePremiere=(mode==='hide');this.state.showOnlyPremiere=(mode==='only');this.apply();}
@@ -427,11 +414,11 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 	}
 	function renderMainDubPicker(){
 		const picker=document.getElementById(CRRS_FILTER_MENU_PICK_DUBS_DIV_ID);
-		picker.innerHTML='';
+		picker.replaceChildren();
 		const mainLangs=preference.crrsFilter.state.mainLanguages;
 		const shownLangs=preference.crrsFilter.state.dubsShown;
 		mainLangs.forEach(lang=>{
-			const[cb,lab]=createCheckbox(lang,handleDubPickerCheckbox,shownLangs.includes(lang));
+			const[cb,lab]=createCheckbox(lang,handleDubPickerCheckbox,shownLangs.includes(lang),'main');
 			picker.append(cb,lab);
 		});
 	}
@@ -445,11 +432,10 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		panel.id='cr-rs-others-panel';
 		ALL_DUB_LANGUAGES.forEach(lang=>{
 			const isHidden=!preference.crrsFilter.state.mainLanguages.includes(lang.toLowerCase());
-			const[cb,lab]=createCheckbox(lang,handleOthersChange,isHidden);
+			const[cb,lab]=createCheckbox(lang,handleOthersChange,isHidden,'others');
 			panel.append(cb,lab);
 		});
 		othersLabel.addEventListener('click',e=>{e.preventDefault();panel.classList.toggle('visible');});
-		document.addEventListener('click',e=>{if(!container.contains(e.target))panel.classList.remove('visible');});
 		container.append(othersLabel,panel);
 		return container;
 	}
@@ -512,7 +498,7 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 	function handelResetBtn(){
 		const lockCheckbox=document.getElementById(CRRS_FILTER_MENU_LOCK_BTN_ID);
 		if(lockCheckbox)lockCheckbox.checked=false;
-		document.querySelectorAll('input[type="radio"]').forEach(radio=>{if(radio.value==='show')radio.checked=true;});
+		document.querySelectorAll(`#${CRRS_FILTER_MENU_DIV_ID} input[type="radio"]`).forEach(radio=>{if(radio.value==='show')radio.checked=true;});
 		preference.crrsFilter.reset();
 		renderMainDubPicker();
 		const othersPanel=document.getElementById('cr-rs-others-panel');
@@ -522,12 +508,16 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		clearSavedFilter();
 		lockFilters(false);
 	}
+	let filtersLocked=false;
 	function lockFilters(isLocked){
+		filtersLocked=isLocked;
+		const lockCheckbox=document.getElementById(CRRS_FILTER_MENU_LOCK_BTN_ID);
+		if(lockCheckbox)lockCheckbox.checked=isLocked;
 		const fields=document.querySelectorAll(`#${CRRS_FILTER_MENU_DIV_ID} input:not(#${CRRS_FILTER_MENU_LOCK_BTN_ID})`);
 		fields.forEach(field=>field.disabled=isLocked);
 	}
-	function restoreUI(savedFilter){
-		if(!savedFilter)return;
+	function restoreUI(){
+		const savedFilter=preference.crrsFilter.createJson();
 		const dubMode=savedFilter.hideAllDub?'hide':(savedFilter.hideAllSubs?'only':'show');
 		document.querySelector(`input[name="${CRRS_FILTER_MENU_DUBS_RADIO_GROUP_NAME}"][value="${dubMode}"]`).checked=true;
 		const queueMode=!savedFilter.showInQueue?'hide':(savedFilter.showOnlyInQueue?'only':'show');
@@ -539,8 +529,6 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		othersPanel.querySelectorAll('input').forEach(cb=>{
 			cb.checked=!savedFilter.mainLanguages.includes(cb.dataset.lang);
 		});
-		const lockCheckbox=document.getElementById(CRRS_FILTER_MENU_LOCK_BTN_ID);
-		if(lockCheckbox)lockCheckbox.checked=true;
 	}
 	const CRRS_JSON_VERSION=2;
 	async function saveFilter(filter){await GM_setValue('filter',filter);await GM_setValue('jsonVersion',CRRS_JSON_VERSION);}
@@ -551,14 +539,13 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			showHCount:await GM_getValue('showHCount',true),
 			jsonVersion:await GM_getValue('jsonVersion',0)
 		};
-		if(items.jsonVersion!==CRRS_JSON_VERSION){
-			await clearAll();
+		if(items.filter&&(items.jsonVersion!==CRRS_JSON_VERSION||items.filter.version!==CRRS_JSON_VERSION)){
+			await clearSavedFilter();
 			return{...items,filter:null};
 		}
 		return items;
 	}
 	async function clearSavedFilter(){await GM_deleteValue('filter');}
-	async function clearAll(){const keys=await GM_listValues();for(const key of keys){await GM_deleteValue(key);}}
 	const calendarSelector='[data-t="release-calendar-content"], .erc-release-calendar-content, .erc-release-calendar';
 	const getCalendarMount=()=>document.querySelector(calendarSelector)||document.querySelector('header.simulcast-calendar-header');
 	let calendarPreferences=null;
@@ -590,7 +577,8 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 					if(!hasCalendar)return;
 					if(calendarPreferences.showFilter&&!document.getElementById(CRRS_FILTER_MENU_DIV_ID)){
 						createUI(calendar||document.querySelector('.erc-release-calendar')||document.querySelector('header.simulcast-calendar-header'));
-						if(calendarPreferences.filter){restoreUI(calendarPreferences.filter);lockFilters(true);}
+						restoreUI();
+						lockFilters(filtersLocked);
 					}
 				preference.crrsFilter.week=new Week(calendarPreferences.showHCount);
 				preference.crrsFilter.apply();
@@ -610,7 +598,7 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			const calendar=document.querySelector('[data-t="release-calendar-content"], .erc-release-calendar-content');
 			createUI(calendar||mount);
 			if(calendarPreferences.filter){
-				restoreUI(calendarPreferences.filter);
+				restoreUI();
 				lockFilters(true);
 			}
 		}
@@ -618,6 +606,10 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		initializingCalendar=false;
 		preference.crrsFilter.apply();
 	}
+	document.addEventListener('click',e=>{
+		const panel=document.getElementById('cr-rs-others-panel');
+		if(panel&&!panel.parentElement.contains(e.target))panel.classList.remove('visible');
+	});
 	calendarObserver.observe(document.documentElement,{childList:true,subtree:true});
 	if(getCalendarMount())initializeCalendar();
 })();
