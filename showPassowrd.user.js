@@ -7,34 +7,33 @@
 // @author		N3Cr0Cr0W
 // @license		MIT
 // @match		https://*/*
-// @version		0.26.07.13.0
+// @version		0.26.12.24.1
 // @run-at		document-idle
 // @grant		none
 // ==/UserScript==
 
-// WORKAROUND: This document requires TrustedHTML assignment
-if(window.trustedTypes&&window.trustedTypes.createPolicy){
-	if(!window.trustedTypes.defaultPolicy){
-		const passThroughFn=(x)=>x;
-		window.trustedTypes.createPolicy('default',{
-			createHTML:passThroughFn,
-			createScriptURL:passThroughFn,
-			createScript:passThroughFn,
-		});
-	}
-}
-
 !function(){
-	var passFields=document.querySelectorAll("input[type='password']");
-	if(!passFields.length){
-		return;
-	}
-	for(var i=0;i<passFields.length;i++){
-		passFields[i].addEventListener("mouseover",function(){
-			this.type="text";
-		},false);
-		passFields[i].addEventListener("mouseout",function(){
-			this.type="password";
-		},false);
-	}
+	// Only fields revealed here are hidden again.
+	const revealed=new Set();
+	const hide=(field)=>{
+		field.type="password";
+		revealed.delete(field);
+	};
+	const hideAll=()=>revealed.forEach(hide);
+	document.addEventListener("mouseover",(e)=>{
+		// Changing the type can make Chrome skip mouseout on the field.
+		revealed.forEach(field=>field!==e.target&&hide(field));
+		if(e.target.matches?.("input[type='password']")){
+			revealed.add(e.target);
+			e.target.type="text";
+		}
+	},true);
+	document.addEventListener("mouseout",(e)=>{
+		if(revealed.has(e.target)){
+			hide(e.target);
+		}
+	},true);
+	// Switching window or tab may not fire mouseout.
+	window.addEventListener("blur",hideAll);
+	document.addEventListener("visibilitychange",hideAll);
 }();
