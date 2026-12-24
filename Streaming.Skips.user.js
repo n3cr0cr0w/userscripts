@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Streaming Skips
 // @namespace    https://github.com/N3Cr0Cr0W/userscripts
-// @version      0.26.12.19.2
+// @version      0.26.12.24.8
 // @description  Skips intros, recaps, credits, next episode prompts, and common ads across major streaming sites.
 // @author       N3Cr0Cr0W
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/Streaming.Skips.user.js
@@ -20,6 +20,7 @@
 // @match        https://www.max.com/*
 // @match        https://www.netflix.com/*
 // @match        https://www.paramountplus.com/*
+// @match        https://www.peacocktv.com/*
 // @grant        GM_log
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -28,22 +29,11 @@
 // @run-at       document-idle
 // ==/UserScript==
 
-// WORKAROUND: This document requires TrustedHTML assignment
-if(window.trustedTypes&&window.trustedTypes.createPolicy){
-	if(!window.trustedTypes.defaultPolicy){
-		const passThroughFn=(x)=>x;
-		window.trustedTypes.createPolicy('default',{
-			createHTML:passThroughFn,
-			createScriptURL:passThroughFn,
-			createScript:passThroughFn,
-		});
-	}
-}
-
 (function(){
 	'use strict';
 	const host=globalThis.location.hostname.toLowerCase();
-	let clickedElements=new WeakMap();
+	// Kept across URL changes: a clicked button can outlive one. New playback resets it.
+	const clickedElements=new WeakMap();
 	const playbackSessions=new WeakMap();
 	const clickCooldownMs=10_000;
 	let lastUrl=globalThis.location.href;
@@ -51,10 +41,12 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 	let lastParamountAdTime=0;
 	const runIntervalMs=400;
 	const settingsKey='streaming-skips-settings';
-	const defaultSettings={enabled:true,intro:true,recap:true,outro:true,ads:true};
+	const defaultSettings={enabled:true,intro:true,recap:true,outro:true,ads:true,stop:true};
 	const settings=loadSettings();
 	const menuCommandIds={};
 	const log=(...args)=>{if(typeof GM_log==='function')GM_log(args.join(' '));else console.log(...args);};
+	// Max gives its live and sign-in buttons the same class.
+	const maxSkipButton='button[class*="SkipButton-"]:not([data-testid="player-ux-go-live"]):not([data-testid="player-ux-wallclock-sign-in"])';
 	const skips={
 		crunchyroll:{
 			intro:[
@@ -71,34 +63,35 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		},
 		disney:{
 			intro:[
-				{kind:'shadow',host:'skip-overlay',chain:['skip-button','button'],name:'Disney intro/recap shadow skip'},
+				{kind:'shadow',host:'skip-overlay',chain:['skip-button','button'],name:'Disney intro/recap shadow skip',when:(el)=>!isOnlyFor(el,'recap')},
 				{kind:'text',values:['Skip Intro'],name:'Disney intro text'}
 			],
 			recap:[
-				{kind:'shadow',host:'skip-overlay',chain:['skip-button','button'],name:'Disney intro/recap shadow skip'},
+				{kind:'shadow',host:'skip-overlay',chain:['skip-button','button'],name:'Disney intro/recap shadow skip',when:(el)=>!isOnlyFor(el,'intro')},
 				{kind:'text',values:['Skip Recap'],name:'Disney recap text'}
 			],
 			outro:[
+				{kind:'shadow',host:'end-card-overlay',chain:['.vod-episode .end-card-overlay__content-tile'],name:'Disney next episode'},
 				{kind:'shadow',host:'up-next-lite-v1',chain:['button'],name:'Disney up next shadow'},
-				{kind:'css',selector:'[data-testid="icon-restart"]',name:'Disney credits restart',click:(element)=>{element.parentElement?.click();}},
 				{kind:'css',selector:'.overlay_upnextlite_button-container',name:'Disney up next',click:(element)=>{element.firstElementChild?.click();}},
 				{kind:'text',values:['Next Episode'],name:'Disney next episode text'}
 			],
 			ad:[
+				{kind:'shadow',host:'promo-overlay',chain:['skip-button','button'],name:'Disney promo'},
 				{kind:'css',selector:'.overlay_interstitials__promo_skip_button',name:'Disney ad'}
 			]
 		},
 		max:{
 			intro:[
-				{kind:'css',selector:'button[class*="SkipButton-"]',name:'Max intro/recap skip'},
+				{kind:'css',selector:maxSkipButton,name:'Max intro/recap skip',when:(el)=>!isOnlyFor(el,'recap')},
 				{kind:'text',values:['Skip Intro'],name:'Max intro text'}
 			],
 			recap:[
-				{kind:'css',selector:'button[class*="SkipButton-"]',name:'Max intro/recap skip'},
+				{kind:'css',selector:maxSkipButton,name:'Max intro/recap skip',when:(el)=>!isOnlyFor(el,'intro')},
 				{kind:'text',values:['Skip Recap'],name:'Max recap text'}
 			],
 			outro:[
-				{kind:'css',selector:'button[class*="UpNextButton-"]',name:'Max up next'},
+				{kind:'css',selector:'button[class*="UpNextButton-"]',name:'Max up next',final:true},
 				{kind:'css',selector:'button[class*="DismissButton-"]',name:'Max dismiss'},
 				{kind:'css',selector:'.player-shrink-transition-enter-done',name:'Max movie credits shrink',click:(element)=>{getVideo()?.click();}}
 			],
@@ -114,13 +107,11 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 				{kind:'css',selector:'[data-uia="player-skip-preplay"]',name:'Netflix preplay recap'}
 			],
 			outro:[
-				{kind:'css',selector:'[data-uia="next-episode-seamless-button-draining"]',name:'Netflix next episode'},
+				{kind:'css',selector:'[data-uia="next-episode-seamless-button-draining"]',name:'Netflix next episode',final:true},
 				{kind:'css',selector:'[data-uia="watch-credits-seamless-button"]',name:'Netflix watch credits'},
 				{kind:'css',selector:'[data-uia="interrupt-autoplay-continue"]',name:'Netflix autoplay continue'}
 			],
-			ad:[
-				{kind:'css',selector:'button[data-uia="pause-ad-expand-button"]',name:'Netflix pause ad'}
-			]
+			ad:[]
 		},
 		paramount:{
 			intro:[
@@ -129,8 +120,22 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			],
 			recap:[],
 			outro:[
-				{kind:'css',selector:'div[class*="end-card-panel-"] button.play-button',name:'Paramount next episode'},
+				{kind:'shadow',host:'endcard-web-component',chain:['.watch-button-play-circle'],name:'Paramount next episode'},
+				{kind:'css',selector:'div[class*="end-card-panel-"] button.play-button',name:'Paramount next episode',final:true},
 				{kind:'css',selector:'div[class*="end-card-panel-"] button#close-btn',name:'Paramount close credits'}
+			],
+			ad:[]
+		},
+		// Peacock adds its skip button on time but fades it out with the controls.
+		peacock:{
+			intro:[
+				{kind:'css',selector:'button[data-testid="skip-button"]',name:'Peacock intro',faded:true,when:(el)=>!isOnlyFor(el,'recap')}
+			],
+			recap:[
+				{kind:'css',selector:'button[data-testid="skip-button"]',name:'Peacock recap',faded:true,when:(el)=>isOnlyFor(el,'recap')}
+			],
+			outro:[
+				{kind:'css',selector:'button[data-testid="binge-card"]',name:'Peacock next episode'}
 			],
 			ad:[]
 		},
@@ -141,6 +146,7 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			],
 			recap:[],
 			outro:[
+				{kind:'css',selector:'.EndCardButton',name:'Hulu next episode',when:(el)=>/^next episode\b/i.test(el.getAttribute('aria-label')||'')},
 				{kind:'css',selector:'.end-card__metadata-area-play-button',name:'Hulu next episode'}
 			],
 			ad:[]
@@ -171,7 +177,9 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		return settings.enabled&&settings[key];
 	}
 	function toggleSetting(key,label){
-		settings[key]=!settings[key];
+		// Keep changes made in other tabs or frames since this one loaded.
+		const value=!settings[key];
+		Object.assign(settings,loadSettings(),{[key]:value});
 		saveSettings();
 		refreshMenuCommands();
 		log(`${label} ${settings[key]?'enabled':'disabled'}`);
@@ -188,15 +196,22 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		menuCommandIds.recap=GM_registerMenuCommand(`Recap skips: ${settings.recap?'on':'off'}`,()=>toggleSetting('recap','Recap skips'));
 		menuCommandIds.outro=GM_registerMenuCommand(`Outro skips: ${settings.outro?'on':'off'}`,()=>toggleSetting('outro','Outro skips'));
 		menuCommandIds.ads=GM_registerMenuCommand(`Ad skips: ${settings.ads?'on':'off'}`,()=>toggleSetting('ads','Ad skips'));
+		menuCommandIds.stop=GM_registerMenuCommand(`Stop before a different show: ${settings.stop?'on':'off'}`,()=>toggleSetting('stop','Stop before a different show'));
 	}
 	function normalizeText(value){return (value||'').replace(/\s+/g,' ').trim().toLowerCase();}
-	function isVisible(element){
+	function isVisible(element,faded=false){
 		if(!element||!(element instanceof Element))return false;
 		if(typeof element.checkVisibility==='function'){
-			try{return element.checkVisibility({opacityProperty:true,visibilityProperty:true,contentVisibilityAuto:true});}catch{return element.checkVisibility();}
+			try{return element.checkVisibility({opacityProperty:!faded,visibilityProperty:true,contentVisibilityAuto:true});}catch{return element.checkVisibility();}
 		}
 		const rect=element.getBoundingClientRect();
 		return rect.width>0&&rect.height>0;
+	}
+	// Some sites use one button for intros and recaps. Unlabeled buttons count as both.
+	function isOnlyFor(element,category){
+		const label=normalizeText([element.getAttribute('aria-label'),element.getAttribute('title'),element.textContent].join(' '));
+		const found=label.match(/\b(intro|recap)\b/g)||[];
+		return found.length>0&&found.every(name=>name===category);
 	}
 	function skipAction(element,label){
 		// Shared buttons can change purpose without being replaced. Ignore countdowns.
@@ -206,8 +221,9 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		}
 		return 'skip';
 	}
-	function clickOnce(element,label,clickHandler=null){
-		if(!element||!isVisible(element))return false;
+	function clickOnce(element,label,clickHandler=null,faded=false){
+		if(!element||!isVisible(element,faded))return false;
+		if(element.disabled||element.getAttribute('aria-disabled')==='true')return false;
 		const now=Date.now();
 		const last=clickedElements.get(element);
 		const video=getVideo();
@@ -215,7 +231,9 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		if(video&&!playbackSessions.has(video))playbackSessions.set(video,{});
 		const session=playbackSessions.get(video);
 		const action=skipAction(element,label);
-		if(last&&last.action===action&&last.session===session&&last.src===src&&now-last.time<clickCooldownMs)return false;
+		// No source means the player is closing, not that new playback started.
+		const samePlayback=!src||(last?.session===session&&last?.src===src);
+		if(last&&last.action===action&&samePlayback&&now-last.time<clickCooldownMs)return false;
 		clickedElements.set(element,{time:now,action,session,src});
 		try{
 			if(typeof clickHandler==='function')clickHandler(element);
@@ -277,9 +295,9 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			return clickOnce(element,rule.name,rule.click||null);
 		}
 		if(rule.kind==='css'){
-			const element=document.querySelector(rule.selector);
-			if(typeof rule.when==='function'&&element&&!rule.when(element))return false;
-			return clickOnce(element,rule.name,rule.click||null);
+			const element=Array.from(document.querySelectorAll(rule.selector)).find(el=>isVisible(el,rule.faded)&&(!rule.when||rule.when(el)));
+			// While a final rule's button is showing, later rules must not undo its click.
+			return clickOnce(element,rule.name,rule.click||null,rule.faded)||!!(rule.final&&element);
 		}
 		return false;
 	}
@@ -298,15 +316,11 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		return document.querySelector('video');
 	}
 	function parseAdTime(adTimeText){
-		if(!adTimeText)return 0;
-		const cleaned=adTimeText.replace(/[^\d:]/g,'').trim();
-		if(!cleaned)return 0;
-		if(cleaned.includes(':')){
-			const parts=cleaned.split(':').filter(Boolean);
-			if(parts.length===2)return Number.parseInt(parts[0],10)*60+Number.parseInt(parts[1],10);
-			if(parts.length===3)return Number.parseInt(parts[0],10)*3600+Number.parseInt(parts[1],10)*60+Number.parseInt(parts[2],10);
-		}
-		return Number.parseInt(cleaned,10)||0;
+		// "Ad 1 of 2 - 0:30" holds other numbers, so prefer the last m:ss value.
+		const numbers=(adTimeText||'').match(/\d+(?::\d+)*/g);
+		if(!numbers)return 0;
+		const time=numbers.filter(number=>number.includes(':')).pop()||numbers.pop();
+		return time.split(':').reduce((total,part)=>total*60+Number(part),0);
 	}
 	const advancedAmazonVideos=new WeakSet();
 	function skipAmazonOpening(){
@@ -402,7 +416,7 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		if(isEnabled('outro'))applySkipRules('paramount','outro');
 		if(isEnabled('ads')){
 			const video=getVideo();
-			if(!video||video.paused)return;
+			if(!video||video.paused||video.seeking)return;
 			const adText=document.querySelector('div.ad-info-manager-circular-loader-copy')?.textContent||'0';
 			const adTime=parseAdTime(adText);
 			if(adTime>0&&lastParamountAdTime!==adTime){
@@ -413,6 +427,11 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 			}
 		}
 	}
+	function handlePeacock(){
+		if(isEnabled('intro'))applySkipRules('peacock','intro');
+		if(isEnabled('recap'))applySkipRules('peacock','recap');
+		if(isEnabled('outro'))applySkipRules('peacock','outro');
+	}
 	function handleHulu(){
 		if(isEnabled('intro'))applySkipRules('hulu','intro');
 		if(isEnabled('outro'))applySkipRules('hulu','outro');
@@ -421,7 +440,66 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		if(isEnabled('intro'))applySkipRules('hidive','intro');
 		if(isEnabled('outro'))applySkipRules('hidive','outro');
 	}
+	// Next episodes are fine, but do not let a site start a different show.
+	const visible=(selector,root=document)=>Array.from(root.querySelectorAll(selector)).find(el=>isVisible(el));
+	// Amazon gives no warning, so notice the new title and stop the other show as it starts.
+	let lastAmazonShow='';
+	let lastUserInput=0;
+	function amazonShowChanged(){
+		const show=normalizeText(document.querySelector('.atvwebplayersdk-title-text')?.textContent).replace(/\W*\bseason \d+.*$/,'');
+		if(!show||show===lastAmazonShow||!Array.from(document.querySelectorAll('video')).some(video=>video.currentSrc&&!video.paused))return false;
+		const changed=!!lastAmazonShow&&Date.now()-lastUserInput>10_000;
+		lastAmazonShow=show;
+		return changed;
+	}
+	const differentShow={
+		'disneyplus.com':()=>visible('[data-testid="pbx-harness-squeezed-restore"]'),
+		// Max only shows the other title while the credits are small, so remember it until the end.
+		'hbomax.com':()=>{
+			if(location.pathname.startsWith('/video/')&&visible('[data-testid="play_button"]'))otherShowUrl=location.href;
+			const video=getVideo();
+			return otherShowUrl===location.href&&!!video&&video.duration-video.currentTime<=4;
+		},
+		'peacocktv.com':()=>visible('[class*="countdownButton"]')&&visible('[class*="dismissButton"]'),
+		// Paramount has nothing to dismiss and its countdown ignores a pause.
+		'paramountplus.com':()=>{
+			const card=document.querySelector('endcard-web-component')?.shadowRoot;
+			return !!card?.querySelector('.watch-button')&&!card.querySelector('.watch-button-play-circle');
+		},
+		// Hulu counts down to the other show from the start of the credits.
+		'hulu.com':()=>{
+			const [now,next]=['.OnNowMetadata','.UpNextMetadata'].map(part=>normalizeText(document.querySelector(part+' .PlayerMetadata__titleText')?.textContent));
+			// The video has no usable duration, but the timeline does.
+			const end=Number(document.querySelector('.Timeline__slider')?.getAttribute('aria-valuemax'));
+			const video=document.querySelector('#content-video-player');
+			return !!now&&!!next&&now!==next&&(!!document.querySelector('.UpNextMetadata--inEndCard')||(end>0&&!!video&&end-video.currentTime<=4));
+		},
+		'amazon.com':amazonShowChanged,
+		'primevideo.com':amazonShowChanged
+	};
+	let otherShowUrl='';
+	let heldUrl='';
+	function stopBeforeDifferentShow(){
+		if(!isEnabled('stop'))return;
+		const site=Object.keys(differentShow).find(name=>host.endsWith(name));
+		const found=site&&differentShow[site]();
+		if(!found)return;
+		if(found!==true)clickOnce(found,'Dismissed a different show');
+		// Pause once, so pressing play still works.
+		if(heldUrl===location.href)return;
+		heldUrl=location.href;
+		// Only Hulu's own pause button also stops its countdown.
+		const pauseButton=site==='hulu.com'&&document.querySelector('.PauseButton');
+		if(pauseButton)pauseButton.click();
+		else for(const video of document.querySelectorAll('video'))if(!video.paused)video.pause();
+		log('Stopped before a different show');
+	}
+	for(const type of ['pointerdown','keydown'])document.addEventListener(type,event=>{if(event.isTrusted)lastUserInput=Date.now();},true);
+	globalThis.navigation?.addEventListener('navigate',event=>{
+		if(heldUrl===location.href&&host.endsWith('paramountplus.com')&&event.cancelable&&Date.now()-lastUserInput>2000)event.preventDefault();
+	});
 	function runHandlers(){
+		stopBeforeDifferentShow();
 		if(host.includes('amazon.')||host.includes('primevideo.')||host.includes('imdb.com')){
 			handleAmazon();
 		}
@@ -430,6 +508,7 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		if(host.includes('max.com')||host.includes('hbomax.com')||host.includes('hbo.com'))handleMax();
 		if(host.includes('netflix.com'))handleNetflix();
 		if(host.includes('paramountplus.com'))handleParamount();
+		if(host.includes('peacocktv.com'))handlePeacock();
 		if(host.includes('hulu.com'))handleHulu();
 		if(host.includes('hidive.com'))handleHiDive();
 	}
@@ -437,7 +516,6 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 		const currentUrl=globalThis.location.href;
 		if(currentUrl===lastUrl)return;
 		lastUrl=currentUrl;
-		clickedElements=new WeakMap();
 		log(`URL changed (${source})`,currentUrl);
 		runHandlers();
 	}
@@ -469,7 +547,12 @@ if(window.trustedTypes&&window.trustedTypes.createPolicy){
 	document.addEventListener('loadedmetadata',event=>{
 		if(event.target.nodeName==='VIDEO')playbackSessions.set(event.target,{});
 	},true);
-	const observer=new MutationObserver(()=>runHandlers());
+	// Players change the page constantly. Run at most once per 100 ms, without
+	// restarting the timer, or steady changes would keep putting it off.
+	let handlerTimer=null;
+	const observer=new MutationObserver(()=>{
+		handlerTimer??=setTimeout(()=>{handlerTimer=null;runHandlers();},100);
+	});
 	if(document.documentElement)observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true});
 	installUrlWatchers();
 	refreshMenuCommands();
