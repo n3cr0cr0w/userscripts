@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name		 Video Speed Controls
 // @namespace	 https://github.com/N3Cr0Cr0W/userscripts
-// @version		 0.26.12.19.3
+// @version		 0.26.12.24.0
 // @description  Playback speed and seek controls based on github.com/igrigorik/videospeed
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/AllVideo.user.js
 // @updateURL    https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/AllVideo.user.js
@@ -158,6 +158,7 @@
 			}
 			this.div=this.initializeControls();
 			tc.mediaElements.push(target);
+			syncWheelListener();
 			this.restore=()=>{
 				if(!target.srcObject&&target.playbackRate!==this.speed){
 					target.playbackRate=this.speed;
@@ -204,6 +205,7 @@
 			if(idx!==-1){
 				tc.mediaElements.splice(idx,1);
 			}
+			syncWheelListener();
 		};
 		tc.videoController.prototype.initializeControls=function(){
 			log("initializeControls Begin",5);
@@ -364,6 +366,9 @@ button.hideButton {
 			shadow
 				.querySelector("#controller")
 				.addEventListener("mousedown",(e)=>e.stopPropagation(),false);
+			shadow
+				.querySelector("#controller")
+				.addEventListener("dblclick",(e)=>e.stopPropagation(),false);
 			this.speedIndicator=shadow.querySelector("span");
 			const fragment=document.createDocumentFragment();
 			fragment.appendChild(wrapper);
@@ -396,7 +401,16 @@ button.hideButton {
 		};
 	}
 	function isBlacklisted(){
-		return tc.settings.blacklist.split("\n").some(host=>location.href.includes(host));
+		const hostname=location.hostname.toLowerCase();
+		return tc.settings.blacklist.split("\n").some(host=>hostname===host||hostname.endsWith("."+host));
+	}
+	// A non-passive wheel listener slows scrolling, so only keep it while there is media.
+	function syncWheelListener(){
+		if(tc.mediaElements.length){
+			window.addEventListener("wheel",handleWheel,{passive:false});
+		}else{
+			window.removeEventListener("wheel",handleWheel);
+		}
 	}
 	function handleWheel(event){
 		if(event.ctrlKey||event.metaKey||event.shiftKey===event.altKey||!event.deltaY||!tc.mediaElements.some(v=>v.isConnected&&!v.srcObject&&v.currentSrc)){
@@ -530,7 +544,7 @@ button.hideButton {
 		}
 		// document.open() clears listeners. Stable callbacks make rebinding safe.
 		function bindListeners(){
-			window.addEventListener("wheel",handleWheel,{passive:false});
+			syncWheelListener();
 			document.addEventListener("keydown",handleKeydown,true);
 			document.addEventListener("pointerover",discoverRoots,true);
 			document.addEventListener("focusin",discoverRoots,true);
@@ -548,7 +562,8 @@ button.hideButton {
 			GM_setValue("lastSpeed",speed);
 		}
 		if(tc.settings.speeds[location.hostname]!==speed){
-			tc.settings.speeds[location.hostname]=speed;
+			// Keep speeds other tabs saved since this one loaded.
+			tc.settings.speeds={...readSetting("speeds",{}),[location.hostname]:speed};
 			GM_setValue("speeds",tc.settings.speeds);
 		}
 	}
@@ -648,8 +663,9 @@ button.hideButton {
 			v.vsc.resetSpeed=currentSpeed;
 			setSpeed(v,target);
 		}else{
-			const previous=v.vsc.resetSpeed??getKeyBindings("fast")??1.8;
-			setSpeed(v,previous===target?(target===1?getKeyBindings("fast"):1):previous);
+			const fast=getKeyBindings("fast")||1.8;
+			const previous=v.vsc.resetSpeed??fast;
+			setSpeed(v,previous===target?(target===1?fast:1):previous);
 		}
 	}
 	function setMark(v){
