@@ -1,13 +1,15 @@
 // ==UserScript==
 // @name         YouTube Playlist Sorter and Cleaner
 // @namespace    https://github.com/N3Cr0Cr0W/userscripts
-// @version      0.26.12.24.1
+// @version      0.26.12.24.2
 // @description  Sorts and cleans YouTube playlists with a modern UI and precise video removal
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/YT.playlist.sorter.cleaner.user.js
 // @updateURL    https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/YT.playlist.sorter.cleaner.user.js
 // @license      MIT
 // @author       N3Cr0Cr0W
+// @match        https://www.youtube.com/*
 // @match        https://*.youtube.com/playlist*
+// @noframes
 // @grant        GM_addStyle
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -72,10 +74,18 @@
 	`);
 
 	// --- UTILITY FUNCTIONS ---
+	const getListId=()=>location.pathname==='/playlist'?new URLSearchParams(location.search).get('list'):null;
+	let busy=false;
+	let actionListId=null;
 	const getPlaylistItems=()=>{
-		const legacy=document.querySelectorAll('ytd-playlist-video-renderer');
+		// A running action must never carry on in another playlist or page.
+		const listId=getListId();
+		if(!listId||(busy&&listId!==actionListId))return [];
+		// YouTube keeps earlier pages hidden, so only look in the visible one.
+		const page=Array.from(document.querySelectorAll('ytd-browse')).find(el=>el.getClientRects().length)||document;
+		const legacy=page.querySelectorAll('ytd-playlist-video-renderer');
 		if(legacy.length)return Array.from(legacy);
-		return Array.from(document.querySelectorAll('yt-lockup-view-model'));
+		return Array.from(page.querySelectorAll('yt-lockup-view-model'));
 	};
 	const getVideoTitle=(element)=>{
 		const titleEl=element.querySelector('#video-title, .ytLockupMetadataViewModelTitle, h3 a');
@@ -202,7 +212,7 @@
 		let lastHeight=-1;
 		let unchanged=0;
 		// Slow connections can take longer than one check to load more videos.
-		while(unchanged<3){
+		while(unchanged<3&&getListId()===actionListId){
 			scrollElement.scrollTop=scrollElement.scrollHeight;
 			await new Promise(resolve=>setTimeout(resolve,500));
 			unchanged=scrollElement.scrollHeight===lastHeight?unchanged+1:0;
@@ -210,10 +220,10 @@
 		}
 	}
 
-	let busy=false;
 	async function performAction(actionFn){
 		if(busy)return;
 		busy=true;
+		actionListId=getListId();
 		const buttons=['sort','remove-watched','remove-duplicates'].map(name=>document.getElementById(`${SCRIPT_PREFIX}-${name}-btn`));
 		buttons.forEach(button=>{button.disabled=true;});
 		try{
@@ -341,7 +351,7 @@
 
 	async function removeVideo(item,videoId,delay){
 		// YouTube can reuse a row for another video, so recheck before each click.
-		const isSameVideo=()=>item.isConnected&&getVideoId(item)===videoId;
+		const isSameVideo=()=>getPlaylistItems().includes(item)&&getVideoId(item)===videoId;
 		item.scrollIntoView({block:'center',inline:'nearest'});
 		await new Promise(resolve=>setTimeout(resolve,Math.min(delay,250)));
 
@@ -403,7 +413,11 @@
 
 	// --- UI AND INITIALIZATION ---
 	function init(){
-		if(document.getElementById(`${SCRIPT_PREFIX}-sort-order`))return true;
+		const existing=document.querySelector('.playlist-actions-container');
+		if(existing&&getListId()&&existing.getClientRects().length)return;
+		// Left over from an earlier page.
+		existing?.remove();
+		if(!getListId())return;
 		// YouTube also keeps hidden headers from other pages, so only use a visible one.
 		const findVisible=(selector)=>Array.from(document.querySelectorAll(selector)).find(el=>el.getClientRects().length);
 		const targetContainer=
@@ -412,7 +426,7 @@
 			findVisible(".ytPageHeaderViewModelContent")||
 			findVisible("ytd-playlist-sidebar-primary-info-renderer")||
 			findVisible("yt-page-header-view-model");
-		if(!targetContainer||!document.querySelector('ytd-playlist-video-list-renderer, yt-lockup-view-model, ytd-playlist-video-renderer'))return false;
+		if(!targetContainer||!document.querySelector('ytd-playlist-video-list-renderer, yt-lockup-view-model, ytd-playlist-video-renderer'))return;
 
 		const controlsContainer=document.createElement("div");
 		controlsContainer.className="playlist-actions-container";
@@ -535,17 +549,19 @@
 				GM_setValue(`${SCRIPT_PREFIX}_watchedPercentage`,e.target.value);
 			}
 		});
-		return true;
 	}
 
 	// --- RUN ---
-	if(!init()){
-		const observer=new MutationObserver((mutations,obs)=>{
-			if(init())obs.disconnect();
-		});
-		observer.observe(document.body,{
-			childList:true,
-			subtree:true
-		});
+	// YouTube changes pages without reloading, so follow it and only watch playlist pages.
+	let timer=null;
+	const observer=new MutationObserver(()=>{
+		timer??=setTimeout(()=>{timer=null;init();},300);
+	});
+	function start(){
+		observer.disconnect();
+		init();
+		if(getListId())observer.observe(document.body,{childList:true,subtree:true});
 	}
+	document.addEventListener('yt-navigate-finish',start);
+	start();
 })();
