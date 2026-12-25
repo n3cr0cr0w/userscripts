@@ -1,19 +1,20 @@
 // ==UserScript==
 // @name         Crunchyroll Release Calendar Filter
 // @namespace    https://github.com/N3Cr0Cr0W/userscripts
-// @version      0.26.12.24.0
-// @description  Adds a filter to the Crunchyroll release calendar
+// @version      0.26.12.24.1
+// @description  Adds a dub language filter to the Crunchyroll release calendar, watchlist and browse pages
 // @author       N3Cr0Cr0W
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/CrunchyRoll.RCF.user.js
 // @updateURL    https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/CrunchyRoll.RCF.user.js
 // @license      MIT
-// @match        https://www.crunchyroll.com/simulcastcalendar*
-// @match        https://www.crunchyroll.com/releasecalendar*
+// @match        https://www.crunchyroll.com/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
 // @grant        GM_addStyle
-// @run-at       document-idle
+// @grant        unsafeWindow
+// @noframes
+// @run-at       document-start
 // ==/UserScript==
 
 (function(){
@@ -92,6 +93,7 @@
 	const CRRS_FILTER_MENU_QUEUE_RADIO_GROUP_NAME='in-queue-switch';
 	const CRRS_FILTER_MENU_PERMIERE_RADIO_GROUP_NAME='premiere-switch';
 	const CRRS_FILTER_MENU_LOCK_BTN_ID='cr-rs-filter-menu-lock-filters';
+	const CRRS_CARD_COUNT_ID='cr-rs-card-count';
 	const CRRS_HIDDEN_COUNT_CLASS_NAME='cr-rs-filter-hidden-count';
 	const ALL_DUB_LANGUAGES=['Chinese (Traditional)','中文 (普通话)','हिंदी','Arabic','Bahasa Indonesia','Castilian','Catalan','Deutsch','English','English-IN','Español (América Latina)','European-Portuguese','French','Français','German','Hindi','Italian','Japanese','Korean','Mandarin','Polish','Portuguese','Português (Brasil)','Russian','Spanish','Tagalog','Tamil','Telugu','Thai'];
 	const DUB_LANGUAGE_NAMES=new Set(ALL_DUB_LANGUAGES.map(language=>language.toLowerCase()));
@@ -99,6 +101,7 @@
 	const URL_LANG_CODE_MAP={
 		ARME:'Arabic',
 		ARSA:'Arabic',
+		CAES:'Catalan',
 		DEDE:'German',
 		ENGB:'English',
 		ENIN:'English-IN',
@@ -317,6 +320,172 @@
 			this.days.forEach(day=>day.applyFilter(filterState));
 		}
 	}
+	// The pages only show one language per card, but the data they load lists all of them.
+	// This only reads responses the page asked for itself.
+	const languagesById=new Map();
+	function readLanguages(request){
+		try{
+			const response=request.responseType==='json'?request.response:JSON.parse(request.responseText);
+			for(const entry of response?.data||[]){
+				const item=entry.panel||entry;
+				if(!item.id)continue;
+				const locales=new Set();
+				for(const [key,data] of Object.entries(item)){
+					if(!key.endsWith('_metadata')||!data)continue;
+					[data.audio_locale,...(data.audio_locales||[]),...(data.versions||[]).map(version=>version.audio_locale)].forEach(locale=>{if(locale)locales.add(locale);});
+				}
+				if(locales.size)languagesById.set(item.id,[...locales].map(locale=>(URL_LANG_CODE_MAP[locale.replace('-','').toUpperCase()]||locale).toLowerCase()));
+			}
+		}catch(error){
+			console.error('Could not read Crunchyroll languages:',error);
+		}
+	}
+	const requestPrototype=unsafeWindow.XMLHttpRequest.prototype;
+	const originalOpen=requestPrototype.open;
+	requestPrototype.open=function(method,url){
+		if(/\/content\/v2\/(discover|cms)\//.test(url))this.addEventListener('load',()=>readLanguages(this));
+		return originalOpen.apply(this,arguments);
+	};
+	function matchesLanguages(id,filterState){
+		const languages=languagesById.get(id);
+		if(!languages||(!filterState.hideAllSubs&&!filterState.hideAllDubs))return true;
+		const hasShownDub=languages.some(language=>filterState.dubsShown.includes(language));
+		return filterState.hideAllSubs?hasShownDub:!hasShownDub;
+	}
+	// The page's own component data for an element.
+	function getFiber(element){
+		const key=element&&Object.keys(element).find(name=>name.startsWith('__reactFiber$'));
+		return key?element[key]:null;
+	}
+	// The watchlist is laid out in fixed rows, so hiding cards would leave holes.
+	// Instead the page gets a filtered copy of its list. Its own list is never changed.
+	class WatchlistStore{
+		static #store;
+		static #filter=null;
+		static #source;
+		static #ids;
+		static #state;
+		static #result;
+		static total=0;
+		static shown=0;
+		static #connect(){
+			let fiber=getFiber(document.querySelector('.erc-watchlist'));
+			while(fiber&&!fiber.memoizedProps?.value?.store?.getState)fiber=fiber.return;
+			const store=fiber?.memoizedProps.value.store;
+			if(!store||store===this.#store)return;
+			this.#store=store;
+			const getState=store.getState;
+			store.getState=()=>this.#getFilteredState(getState());
+		}
+		static #getFilteredState(state){
+			const list=state.lists?.watchlist;
+			if(!this.#filter||!Array.isArray(list?.allIds))return state;
+			if(state===this.#state)return this.#result;
+			if(list.allIds!==this.#source){
+				this.#source=list.allIds;
+				this.#ids=list.allIds.filter(id=>matchesLanguages(id,this.#filter));
+				this.total=list.allIds.length;
+				this.shown=this.#ids.length;
+			}
+			this.#state=state;
+			// An empty list would make the page replace itself, controls included, so those cards are hidden instead.
+			this.#result=this.shown&&this.shown<this.total?{...state,lists:{...state.lists,watchlist:{...list,allIds:this.#ids}}}:state;
+			return this.#result;
+		}
+		static apply(filterState){
+			const {hideAllSubs,hideAllDubs,dubsShown}=filterState;
+			const filter=hideAllSubs||hideAllDubs?{hideAllSubs,hideAllDubs,dubsShown:[...dubsShown]}:null;
+			this.#connect();
+			if(!this.#store||JSON.stringify(filter)===JSON.stringify(this.#filter))return;
+			this.#filter=filter;
+			this.#source=this.#state=null;
+			this.total=this.shown=0;
+			// Any action makes the page read its list again.
+			this.#store.dispatch({type:'cr-rs-filter'});
+		}
+	}
+	// The A-Z page gives every row a fixed place, so hidden rows have to be shrunk as well.
+	class AlphabeticalRows{
+		static #list;
+		static #filterKey='';
+		static #originalSizes=new Map();
+		static #findList(element){
+			for(let fiber=getFiber(element);fiber;fiber=fiber.return){
+				for(let hook=fiber.memoizedState;hook&&typeof hook==='object'&&'next' in hook;hook=hook.next){
+					const list=Array.isArray(hook.memoizedState)?hook.memoizedState[0]:hook.memoizedState;
+					if(typeof list?.resizeItem==='function')return list;
+				}
+			}
+			return null;
+		}
+		static apply(filterState){
+			const element=document.querySelector('.erc-alphabetical-virtual-list');
+			const list=this.#findList(element);
+			if(!list)return;
+			if(list!==this.#list){
+				this.#list=list;
+				this.#originalSizes.clear();
+			}
+			const filterKey=JSON.stringify(filterState);
+			if(filterKey!==this.#filterKey){
+				this.#filterKey=filterKey;
+				this.#originalSizes.forEach((size,index)=>list.resizeItem(index,size));
+				this.#originalSizes.clear();
+			}
+			for(const row of element.children){
+				const index=Number(row.dataset.index);
+				if(row.querySelector('.cr-rs-hide')){
+					// The first row of a letter also holds its heading.
+					const heading=row.querySelector('.erc-alphabetical-letter-separator');
+					const hiddenSize=heading?heading.offsetHeight+14:0;
+					// The page resets its sizes at times, so compare with the current one.
+					const size=list.itemSizeCache?.get(index)??list.options.estimateSize(index);
+					if(size===hiddenSize)continue;
+					this.#originalSizes.set(index,size);
+					list.resizeItem(index,hiddenSize);
+				}else if(this.#originalSizes.has(index)){
+					list.resizeItem(index,this.#originalSizes.get(index));
+					this.#originalSizes.delete(index);
+				}
+			}
+		}
+	}
+	class CardPage{
+		static #loadTimer;
+		constructor(pageType){
+			this.isWatchlist=pageType==='watchlist';
+			this.cards=[...document.querySelectorAll('[data-t="watch-list-card"],[data-t^="series-card"],[data-t^="movie-listing-card"]')];
+		}
+		applyFilter(filterState){
+			if(this.isWatchlist)WatchlistStore.apply(filterState);
+			let hidden=0;
+			this.cards.forEach(card=>{
+				const id=card.querySelector('a[href*="/series/"],a[href*="/watch/"]')?.href.match(/\/(?:series|watch)\/([^/]+)/)?.[1];
+				let isShown=matchesLanguages(id,filterState);
+				if(!this.isWatchlist){
+					const inQueue=!!card.querySelector('[data-t="remove-from-watchlist-btn"]');
+					if(inQueue?filterState.hideInQueue:filterState.showOnlyInQueue)isShown=false;
+				}
+				if(!isShown)hidden++;
+				(card.closest('.erc-my-lists-item')||card.parentElement).classList.toggle('cr-rs-hide',!isShown);
+			});
+			const isAlphabetical=!!document.querySelector('.erc-alphabetical-virtual-list');
+			// Nothing can match without a language, so do not make the page load its whole catalog.
+			if(!filterState.hideAllSubs||filterState.dubsShown.length){
+				if(isAlphabetical)AlphabeticalRows.apply(filterState);
+				// The page loads more when it is scrolled near its end, which cannot happen if too little is left to scroll.
+				clearTimeout(CardPage.#loadTimer);
+				if(hidden)CardPage.#loadTimer=setTimeout(()=>window.dispatchEvent(new Event('scroll')),500);
+			}
+			const count=document.getElementById(CRRS_CARD_COUNT_ID);
+			if(!count)return;
+			if(this.isWatchlist&&WatchlistStore.shown)hidden=WatchlistStore.total-WatchlistStore.shown;
+			// The A-Z page only keeps the cards on screen, so a count would mean nothing there.
+			const text=hidden&&!isAlphabetical?`${hidden} Hidden`:'';
+			if(count.textContent!==text)count.textContent=text;
+			count.style.display=text?'':'none';
+		}
+	}
 	class Filter{
 		constructor(week){
 			this.week=week;
@@ -374,19 +543,33 @@
 		updateQueueFilter(mode){this.state.hideInQueue=(mode==='hide');this.state.showOnlyInQueue=(mode==='only');this.apply();}
 		updatePremiereFilter(mode){this.state.hidePremiere=(mode==='hide');this.state.showOnlyPremiere=(mode==='only');this.apply();}
 	}
-	function createUI(elementToAttachTo){
-		if(document.getElementById(CRRS_FILTER_MENU_DIV_ID))return document.getElementById(CRRS_FILTER_MENU_DIV_ID);
+	function createUI(elementToAttachTo,pageType){
+		const existing=document.getElementById(CRRS_FILTER_MENU_DIV_ID);
+		if(existing)return existing;
 		const menu=document.createElement('div');
 		menu.id=CRRS_FILTER_MENU_DIV_ID;
+		menu.dataset.page=pageType;
 		menu.append(createRadioGroup('Dubbed:','dubbed-toggle',CRRS_FILTER_MENU_DUBS_RADIO_GROUP_NAME,handleDubbedRadioGroup));
 		menu.append(createDubPickerContainer());
 		menu.append(createVerticalDivider());
-		menu.append(createRadioGroup('In Queue:','in-queue-toggle',CRRS_FILTER_MENU_QUEUE_RADIO_GROUP_NAME,handleQueueRadioGroup));
-		menu.append(createVerticalDivider());
-		menu.append(createRadioGroup('Premiere:','premier-toggle',CRRS_FILTER_MENU_PERMIERE_RADIO_GROUP_NAME,handlePremiereRadioGroup));
-		menu.append(createVerticalDivider());
+		if(pageType!=='watchlist'){
+			menu.append(createRadioGroup('In Queue:','in-queue-toggle',CRRS_FILTER_MENU_QUEUE_RADIO_GROUP_NAME,handleQueueRadioGroup));
+			menu.append(createVerticalDivider());
+		}
+		if(pageType==='calendar'){
+			menu.append(createRadioGroup('Premiere:','premier-toggle',CRRS_FILTER_MENU_PERMIERE_RADIO_GROUP_NAME,handlePremiereRadioGroup));
+			menu.append(createVerticalDivider());
+		}
 		menu.append(createActionButtons());
-		elementToAttachTo.prepend(menu);
+		if(pageType!=='calendar'){
+			const count=document.createElement('div');
+			count.id=CRRS_CARD_COUNT_ID;
+			count.className='cr-rs-class cr-rs-hidden-count';
+			count.style.display='none';
+			menu.append(count);
+		}
+		if(pageType==='browse')elementToAttachTo.before(menu);
+		else elementToAttachTo.prepend(menu);
 		renderMainDubPicker();
 		return menu;
 	}
@@ -521,9 +704,11 @@
 		const dubMode=savedFilter.hideAllDub?'hide':(savedFilter.hideAllSubs?'only':'show');
 		document.querySelector(`input[name="${CRRS_FILTER_MENU_DUBS_RADIO_GROUP_NAME}"][value="${dubMode}"]`).checked=true;
 		const queueMode=!savedFilter.showInQueue?'hide':(savedFilter.showOnlyInQueue?'only':'show');
-		document.querySelector(`input[name="${CRRS_FILTER_MENU_QUEUE_RADIO_GROUP_NAME}"][value="${queueMode}"]`).checked=true;
+		const queueRadio=document.querySelector(`input[name="${CRRS_FILTER_MENU_QUEUE_RADIO_GROUP_NAME}"][value="${queueMode}"]`);
+		if(queueRadio)queueRadio.checked=true;
 		const premiereMode=!savedFilter.showPremiere?'hide':(savedFilter.showOnlyPremiere?'only':'show');
-		document.querySelector(`input[name="${CRRS_FILTER_MENU_PERMIERE_RADIO_GROUP_NAME}"][value="${premiereMode}"]`).checked=true;
+		const premiereRadio=document.querySelector(`input[name="${CRRS_FILTER_MENU_PERMIERE_RADIO_GROUP_NAME}"][value="${premiereMode}"]`);
+		if(premiereRadio)premiereRadio.checked=true;
 		renderMainDubPicker();
 		const othersPanel=document.getElementById('cr-rs-others-panel');
 		othersPanel.querySelectorAll('input').forEach(cb=>{
@@ -546,70 +731,93 @@
 		return items;
 	}
 	async function clearSavedFilter(){await GM_deleteValue('filter');}
-	const calendarSelector='[data-t="release-calendar-content"], .erc-release-calendar-content, .erc-release-calendar';
-	const getCalendarMount=()=>document.querySelector(calendarSelector)||document.querySelector('header.simulcast-calendar-header');
-	let calendarPreferences=null;
-	let calendarInitialized=false;
-	let initializingCalendar=false;
+	function getPageType(){
+		if(/^\/(simulcast|release)calendar/.test(location.pathname))return 'calendar';
+		if(/^\/watchlist\/?$/.test(location.pathname))return 'watchlist';
+		return location.pathname.startsWith('/videos/')?'browse':null;
+	}
+	function getMount(pageType){
+		if(pageType==='watchlist')return document.querySelector('.erc-watchlist');
+		if(pageType==='browse')return document.querySelector('.erc-browse-new, .erc-browse-collection, .erc-alphabetical-virtual-list, .erc-genres-content');
+		return document.querySelector('[data-t="release-calendar-content"], .erc-release-calendar-content')
+			||document.querySelector('.erc-release-calendar')
+			||document.querySelector('header.simulcast-calendar-header');
+	}
+	const createContent=pageType=>pageType==='calendar'?new Week(preferences.showHCount):new CardPage(pageType);
+	let preferences=null;
+	let initialized=false;
+	let initializing=false;
 	let updatePending=false;
-	const calendarObserver=new MutationObserver(mutations=>{
-			const isScriptNode=node=>{
-				const element=node.nodeType===Node.ELEMENT_NODE?node:node.parentElement;
-				return !!element&&(element.closest(`#${CRRS_FILTER_MENU_DIV_ID},.${CRRS_HIDDEN_COUNT_CLASS_NAME},.cr-rs-progress-on-closed`)!==null);
-			};
-			const onlyScriptChanges=mutations.every(mutation=>
-				isScriptNode(mutation.target)||[
-					...mutation.addedNodes,
-					...mutation.removedNodes
-				].length>0&&[...mutation.addedNodes,...mutation.removedNodes].every(isScriptNode)
-			);
-			if(calendarInitialized&&onlyScriptChanges)return;
-			if(!calendarInitialized){
-				if(!initializingCalendar&&getCalendarMount())initializeCalendar();
-				return;
-			}
-			if(updatePending)return;
-			updatePending=true;
-			requestAnimationFrame(()=>{
-				updatePending=false;
-					const calendar=document.querySelector('[data-t="release-calendar-content"], .erc-release-calendar-content');
-					const hasCalendar=calendar||document.querySelector('.day');
-					if(!hasCalendar)return;
-					if(calendarPreferences.showFilter&&!document.getElementById(CRRS_FILTER_MENU_DIV_ID)){
-						createUI(calendar||document.querySelector('.erc-release-calendar')||document.querySelector('header.simulcast-calendar-header'));
-						restoreUI();
-						lockFilters(filtersLocked);
-					}
-				preference.crrsFilter.week=new Week(calendarPreferences.showHCount);
-				preference.crrsFilter.apply();
-			});
-	});
-	async function initializeCalendar(){
-		initializingCalendar=true;
-		calendarPreferences=await restorePreference();
-		const mount=getCalendarMount();
-		if(!mount){
-			initializingCalendar=false;
+	const isScriptNode=node=>{
+		const element=node.nodeType===Node.ELEMENT_NODE?node:node.parentElement;
+		return !!element&&(element.closest(`#${CRRS_FILTER_MENU_DIV_ID},.${CRRS_HIDDEN_COUNT_CLASS_NAME},.cr-rs-progress-on-closed`)!==null);
+	};
+	const observer=new MutationObserver(mutations=>{
+		const pageType=getPageType();
+		if(!pageType){
+			document.getElementById(CRRS_FILTER_MENU_DIV_ID)?.remove();
 			return;
 		}
-		preference.crrsFilter=new Filter(new Week(calendarPreferences.showHCount));
-		if(calendarPreferences.filter)preference.crrsFilter.restore(calendarPreferences.filter);
-		if(calendarPreferences.showFilter){
-			const calendar=document.querySelector('[data-t="release-calendar-content"], .erc-release-calendar-content');
-			createUI(calendar||mount);
-			if(calendarPreferences.filter){
-				restoreUI();
-				lockFilters(true);
-			}
+		const onlyScriptChanges=mutations.every(mutation=>
+			isScriptNode(mutation.target)||[
+				...mutation.addedNodes,
+				...mutation.removedNodes
+			].length>0&&[...mutation.addedNodes,...mutation.removedNodes].every(isScriptNode)
+		);
+		if(initialized&&onlyScriptChanges)return;
+		if(!initialized){
+			if(!initializing&&getMount(pageType))initialize();
+			return;
 		}
-		calendarInitialized=true;
-		initializingCalendar=false;
+		if(updatePending)return;
+		updatePending=true;
+		requestAnimationFrame(()=>{
+			updatePending=false;
+			update();
+		});
+	});
+	function update(){
+		const pageType=getPageType();
+		const mount=pageType&&getMount(pageType);
+		if(!mount)return;
+		// Moving between pages does not reload the script, and each page type has its own controls.
+		const menu=document.getElementById(CRRS_FILTER_MENU_DIV_ID);
+		if(menu&&menu.dataset.page!==pageType)menu.remove();
+		if(preferences.showFilter&&!menu?.isConnected){
+			createUI(mount,pageType);
+			restoreUI();
+			lockFilters(filtersLocked);
+		}
+		preference.crrsFilter.week=createContent(pageType);
 		preference.crrsFilter.apply();
+	}
+	async function initialize(){
+		initializing=true;
+		preferences=await restorePreference();
+		const pageType=getPageType();
+		if(!pageType||!getMount(pageType)){
+			initializing=false;
+			return;
+		}
+		preference.crrsFilter=new Filter(createContent(pageType));
+		if(preferences.filter){
+			preference.crrsFilter.restore(preferences.filter);
+			filtersLocked=true;
+		}
+		initialized=true;
+		initializing=false;
+		update();
 	}
 	document.addEventListener('click',e=>{
 		const panel=document.getElementById('cr-rs-others-panel');
 		if(panel&&!panel.parentElement.contains(e.target))panel.classList.remove('visible');
 	});
-	calendarObserver.observe(document.documentElement,{childList:true,subtree:true});
-	if(getCalendarMount())initializeCalendar();
+	function start(){
+		// Cards can be reused for another show by only changing their links.
+		observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['href']});
+		if(getPageType()&&getMount(getPageType()))initialize();
+	}
+	// The languages have to be read from the start, but the page must be ready before anything is added to it.
+	if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(start));
+	else start();
 })();
