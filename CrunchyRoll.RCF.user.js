@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crunchyroll Release Calendar Filter
 // @namespace    https://github.com/N3Cr0Cr0W/userscripts
-// @version      0.26.12.24.1
+// @version      0.26.12.24.2
 // @description  Adds a dub language filter to the Crunchyroll release calendar, watchlist and browse pages
 // @author       N3Cr0Cr0W
 // @downloadURL  https://raw.githubusercontent.com/N3Cr0Cr0W/userscripts/master/CrunchyRoll.RCF.user.js
@@ -409,6 +409,7 @@
 		static #list;
 		static #filterKey='';
 		static #originalSizes=new Map();
+		static #recheckTimer;
 		static #findList(element){
 			for(let fiber=getFiber(element);fiber;fiber=fiber.return){
 				for(let hook=fiber.memoizedState;hook&&typeof hook==='object'&&'next' in hook;hook=hook.next){
@@ -432,6 +433,7 @@
 				this.#originalSizes.forEach((size,index)=>list.resizeItem(index,size));
 				this.#originalSizes.clear();
 			}
+			let changed=false;
 			for(const row of element.children){
 				const index=Number(row.dataset.index);
 				if(row.querySelector('.cr-rs-hide')){
@@ -443,11 +445,15 @@
 					if(size===hiddenSize)continue;
 					this.#originalSizes.set(index,size);
 					list.resizeItem(index,hiddenSize);
+					changed=true;
 				}else if(this.#originalSizes.has(index)){
 					list.resizeItem(index,this.#originalSizes.get(index));
 					this.#originalSizes.delete(index);
 				}
 			}
+			// The page can set the size of a new row right after this, so check again.
+			clearTimeout(this.#recheckTimer);
+			if(changed)this.#recheckTimer=setTimeout(()=>this.apply(filterState),100);
 		}
 	}
 	class CardPage{
@@ -716,10 +722,13 @@
 		});
 	}
 	const CRRS_JSON_VERSION=2;
-	async function saveFilter(filter){await GM_setValue('filter',filter);await GM_setValue('jsonVersion',CRRS_JSON_VERSION);}
+	// The calendar has its own saved filter. The watchlist and browse pages share another.
+	const getFilterKey=pageType=>pageType==='calendar'?'filter':'pagesFilter';
+	let filterKey='filter';
+	async function saveFilter(filter){await GM_setValue(filterKey,filter);await GM_setValue('jsonVersion',CRRS_JSON_VERSION);}
 	async function restorePreference(){
 		let items={
-			filter:await GM_getValue('filter',null),
+			filter:await GM_getValue(filterKey,null),
 			showFilter:await GM_getValue('showFilter',true),
 			showHCount:await GM_getValue('showHCount',true),
 			jsonVersion:await GM_getValue('jsonVersion',0)
@@ -730,7 +739,7 @@
 		}
 		return items;
 	}
-	async function clearSavedFilter(){await GM_deleteValue('filter');}
+	async function clearSavedFilter(){await GM_deleteValue(filterKey);}
 	function getPageType(){
 		if(/^\/(simulcast|release)calendar/.test(location.pathname))return 'calendar';
 		if(/^\/watchlist\/?$/.test(location.pathname))return 'watchlist';
@@ -782,6 +791,12 @@
 		if(!mount)return;
 		// Moving between pages does not reload the script, and each page type has its own controls.
 		const menu=document.getElementById(CRRS_FILTER_MENU_DIV_ID);
+		if(getFilterKey(pageType)!==filterKey){
+			menu?.remove();
+			initialized=false;
+			initialize();
+			return;
+		}
 		if(menu&&menu.dataset.page!==pageType)menu.remove();
 		if(preferences.showFilter&&!menu?.isConnected){
 			createUI(mount,pageType);
@@ -793,17 +808,16 @@
 	}
 	async function initialize(){
 		initializing=true;
-		preferences=await restorePreference();
 		const pageType=getPageType();
-		if(!pageType||!getMount(pageType)){
+		filterKey=getFilterKey(pageType);
+		preferences=await restorePreference();
+		if(getPageType()!==pageType||!getMount(pageType)){
 			initializing=false;
 			return;
 		}
 		preference.crrsFilter=new Filter(createContent(pageType));
-		if(preferences.filter){
-			preference.crrsFilter.restore(preferences.filter);
-			filtersLocked=true;
-		}
+		if(preferences.filter)preference.crrsFilter.restore(preferences.filter);
+		filtersLocked=!!preferences.filter;
 		initialized=true;
 		initializing=false;
 		update();
